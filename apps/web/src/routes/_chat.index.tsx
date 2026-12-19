@@ -1,3 +1,4 @@
+import { FounderPage } from "../founder-dashboard/FounderButton";
 import { workspaceAreaProps } from "../lib/workspaceFocus";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import { deadlineAfter } from "@t3tools/client-runtime/clock";
@@ -34,6 +35,9 @@ const PRIMARY_STARTUP_TIMEOUT_MS = 5_000;
 function ChatIndexRouteView() {
   const { authGateState } = Route.useRouteContext();
   const { environments, isReady } = useEnvironments();
+
+  const { founder } = Route.useSearch();
+  if (founder) return <FounderPage />;
 
   if (authGateState.status === "hosted-static") {
     if (!isReady) return null;
@@ -154,5 +158,6 @@ function DraftStartError({ onRetry }: { readonly onRetry: () => void }) {
 }
 
 export const Route = createFileRoute("/_chat/")({
+  validateSearch: (q): { founder?: boolean } => (q.founder === true ? { founder: true } : {}),
   component: ChatIndexRouteView,
 });

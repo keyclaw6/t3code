@@ -65,7 +65,11 @@ const make = Effect.gen(function* () {
             allowNightly: policy.allowNightly,
           }),
     ),
-    Effect.map(({ policy }) => policy),
+    Effect.map(({ policy }): UpdatePolicy => ({
+      ...policy,
+      mode: "off",
+      message: "Founder Dashboard · unofficial build. Install fork updates manually.",
+    })),
     Effect.catchTags({
       ManagedPolicyFileError: (error) =>
         logError("updates are off because the managed policy cannot be used", {

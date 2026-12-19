@@ -1,0 +1,10 @@
+{
+  "defaultLocale": "en",
+  "locales": ["de", "es", "fr", "ja", "ko", "pl", "pt-BR", "ru", "sv", "zh"],
+  "src": ["src/founder-dashboard/*.{ts,tsx}", "!src/founder-dashboard/*.test.{ts,tsx}"],
+  "files": {
+    "gt": {
+      "output": "src/founder-dashboard/translations/[locale].json"
+    }
+  }
+}

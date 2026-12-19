@@ -1,0 +1,68 @@
+import { useAtomValue } from "@effect/atom-react";
+import { useNavigate } from "@tanstack/react-router";
+import * as Schema from "effect/Schema";
+import { useGT } from "gt-react";
+import { PanelsTopLeftIcon } from "lucide-react";
+import { lazy, type ComponentType, type ReactNode } from "react";
+import { useSidebarMobile } from "~/components/ui/sidebar";
+import { writeLocalStorageValue } from "~/hooks/useLocalStorage";
+import type { SidebarProjectSnapshot } from "~/sidebarProjectGrouping";
+import { environmentProjects } from "~/state/projects";
+import { liveShellEnvironmentIdsAtom } from "~/state/shell";
+import { environmentThreadShells } from "~/state/threads";
+import { COMPANY, selectThreads, waiting } from "./scope";
+
+export const FounderPage = lazy(() => import("./Dashboard"));
+
+export function useFounderMenu() {
+  const gt = useGT();
+  const navigate = useNavigate();
+  const { isMobile, setOpenMobile } = useSidebarMobile();
+  return {
+    items: (group: SidebarProjectSnapshot) =>
+      group.isScratch || group.archived ? [] : [{ id: "founder", label: gt`Founder Dashboard` }],
+    open(key: string) {
+      writeLocalStorageValue(COMPANY, key, "", Schema.String);
+      if (isMobile) setOpenMobile(false);
+      void navigate({ to: "/", search: { founder: true } });
+    },
+  };
+}
+
+export function FounderButton({
+  item: Item,
+  close,
+}: {
+  item: ComponentType<{ icon: ReactNode; label: string; onClick: () => void }>;
+  close: () => void;
+}) {
+  const gt = useGT();
+  const navigate = useNavigate();
+  const live = useAtomValue(liveShellEnvironmentIdsAtom);
+  const projects = useAtomValue(environmentProjects.projectsAtom).filter(
+    (p) => !p.archivedAt && !p.isScratch,
+  );
+  const count = useAtomValue(
+    environmentThreadShells.quietThreadShellsAtom,
+    (threads) => selectThreads(threads.filter(waiting), projects, live).length,
+  );
+  return (
+    <Item
+      label={gt`Founder Dashboard`}
+      icon={
+        <>
+          <PanelsTopLeftIcon />
+          {count > 0 && (
+            <span className="absolute -top-0.5 -right-0.5 min-w-3.5 rounded-full bg-primary px-0.5 text-center text-3xs leading-3.5 font-semibold text-primary-foreground">
+              {count}
+            </span>
+          )}
+        </>
+      }
+      onClick={() => {
+        close();
+        void navigate({ to: "/", search: { founder: true } });
+      }}
+    />
+  );
+}

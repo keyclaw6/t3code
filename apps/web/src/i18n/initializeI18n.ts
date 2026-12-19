@@ -9,7 +9,10 @@ async function loadTranslations(locale: string): Promise<unknown> {
   const module: { default: unknown } = await loadOptionalChunk(
     () => import(`./translations/${locale}.json`),
   );
-  return module.default;
+  const founder = await loadOptionalChunk(
+    () => import(`../founder-dashboard/translations/${locale}.json`),
+  );
+  return Object.assign({}, founder.default, module.default);
 }
 
 initializeGT({
