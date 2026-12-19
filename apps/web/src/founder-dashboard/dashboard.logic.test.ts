@@ -18,7 +18,7 @@ import {
   mergePendingItems,
   operationPage,
   originThread,
-  selectOperationsToRead,
+  planOperationReads,
   selectThreads,
   sinceLastVisit,
   waiting,
@@ -375,15 +375,59 @@ describe("live threads", () => {
   });
 
   it("reads only newly paged files on Load more and only hot plus uncached files on refresh", () => {
-    const page1 = ["op-01", "op-02", "op-03"];
-    const page2 = [...page1, "op-04", "op-05"];
-    const hot = new Set(["op-01", "op-02"]);
-    const cached = new Set(page1);
-    expect(selectOperationsToRead(page2, new Set(), cached, false)).toEqual(["op-04", "op-05"]);
-    expect(selectOperationsToRead(["op-new", ...page2], hot, new Set(page2), true)).toEqual([
-      "op-new",
-      "op-01",
-      "op-02",
+    const initial = [
+      "state/operations/mail-2026-12-19.json",
+      "state/operations/mail-2026-12-18.json",
+      "state/operations/mail-2026-12-17.json",
+      "state/operations/mail-2026-12-16.json",
+      "state/operations/mail-2026-12-15.json",
+    ];
+    const firstLoad = planOperationReads(initial, 2, undefined, new Set(), true, 2);
+    expect(firstLoad.page).toEqual([
+      "state/operations/mail-2026-12-19.json",
+      "state/operations/mail-2026-12-18.json",
     ]);
+    expect(firstLoad.toFetch).toEqual(firstLoad.page);
+
+    const known = new Set(initial);
+    const cached = new Set(firstLoad.page);
+    const loadMore = planOperationReads(initial, 4, known, cached, false, 2);
+    expect(loadMore.page).toEqual(initial.slice(0, 4));
+    expect(loadMore.toFetch).toEqual([
+      "state/operations/mail-2026-12-17.json",
+      "state/operations/mail-2026-12-16.json",
+    ]);
+
+    for (const path of loadMore.toFetch) cached.add(path);
+    const freshA = "state/operations/fresh-a.json";
+    const freshB = "state/operations/fresh-b.json";
+    const freshC = "state/operations/fresh-c.json";
+    const timedRefresh = planOperationReads(
+      [...initial, freshA, freshB, freshC],
+      5,
+      known,
+      cached,
+      true,
+      2,
+    );
+    expect(timedRefresh.page).toEqual([
+      freshC,
+      freshB,
+      freshA,
+      "state/operations/mail-2026-12-19.json",
+      "state/operations/mail-2026-12-18.json",
+    ]);
+    expect(timedRefresh.toFetch).toEqual([freshC, freshB, freshA]);
+
+    for (const path of timedRefresh.toFetch) cached.add(path);
+    const steadyRefresh = planOperationReads(
+      [...initial, freshA, freshB, freshC],
+      5,
+      known,
+      cached,
+      true,
+      2,
+    );
+    expect(steadyRefresh.toFetch).toEqual([freshC, freshB]);
   });
 });

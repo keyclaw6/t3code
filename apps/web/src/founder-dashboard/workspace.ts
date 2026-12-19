@@ -13,9 +13,8 @@ import {
   type Outbound,
   type Pending,
 } from "./records";
-import { operationPage, selectOperationsToRead, type Project } from "./scope";
+import { planOperationReads, type Project } from "./scope";
 
-export const INITIAL_OPERATION_LIMIT = 24;
 export const METRICS = "board/metrics.json";
 export const OUTBOUND = "board/outbound.jsonl";
 export const OPERATIONS = "state/operations";
@@ -23,7 +22,6 @@ export const HOLDS = "board/holds.json";
 export const AUTHORITY = "AUTHORITY.md";
 export const PLAN = "lead/PLAN.md";
 const PENDING = "board/pending";
-const EMPTY_SET: ReadonlySet<string> = new Set();
 const options = { refresh: true, reportFailure: false, reportDefect: false };
 
 export interface Files {
@@ -253,44 +251,34 @@ export function WorkspaceReader({
       }
       busy = true;
       try {
-        if (mode === "refresh" || base === null) {
-          const nextBase = await loadBase({ id, environmentId, workspaceRoot }, signal);
-          base = nextBase;
-          const livePaths = new Set(nextBase.allOperations);
+        const isRefresh = mode === "refresh" || base === null;
+        let currentBase = base;
+        if (isRefresh || currentBase === null) {
+          currentBase = await loadBase({ id, environmentId, workspaceRoot }, signal);
+          base = currentBase;
+          const livePaths = new Set(currentBase.allOperations);
           for (const key of opCache.keys()) {
             if (!livePaths.has(key)) opCache.delete(key);
           }
-          const currentKnown = known.current;
-          const page = operationPage(nextBase.allOperations, limitRef.current, currentKnown);
-          const hot = new Set(
-            operationPage(nextBase.allOperations, INITIAL_OPERATION_LIMIT, currentKnown),
-          );
-          const toFetch = selectOperationsToRead(page, hot, new Set(opCache.keys()), true);
-          const transientErrors = await readOperationBatch(
-            { id, environmentId, workspaceRoot },
-            toFetch,
-            opCache,
-            signal,
-          );
-          if (!signal.aborted) {
-            const data = assembleFiles(nextBase, page, opCache, transientErrors, currentKnown);
-            known.current = data.operations;
-            publish(data);
-          }
-        } else {
-          const currentBase = base;
-          const page = operationPage(currentBase.allOperations, limitRef.current, known.current);
-          const toFetch = selectOperationsToRead(page, EMPTY_SET, new Set(opCache.keys()), false);
-          const transientErrors = await readOperationBatch(
-            { id, environmentId, workspaceRoot },
-            toFetch,
-            opCache,
-            signal,
-          );
-          if (!signal.aborted) {
-            const data = assembleFiles(currentBase, page, opCache, transientErrors, known.current);
-            publish(data);
-          }
+        }
+        const currentKnown = known.current;
+        const { page, toFetch } = planOperationReads(
+          currentBase.allOperations,
+          limitRef.current,
+          currentKnown,
+          new Set(opCache.keys()),
+          isRefresh,
+        );
+        const transientErrors = await readOperationBatch(
+          { id, environmentId, workspaceRoot },
+          toFetch,
+          opCache,
+          signal,
+        );
+        if (!signal.aborted) {
+          const data = assembleFiles(currentBase, page, opCache, transientErrors, currentKnown);
+          if (isRefresh) known.current = data.operations;
+          publish(data);
         }
       } catch {
         if (!signal.aborted) publish(null);

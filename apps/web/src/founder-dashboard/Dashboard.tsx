@@ -33,6 +33,7 @@ import type { Outbound } from "./records";
 import {
   belongsTo,
   COMPANY,
+  INITIAL_OPERATION_LIMIT,
   mergeCompanyOverviews,
   mergeOutboundRows,
   mergePendingItems,
@@ -41,7 +42,7 @@ import {
   waiting,
 } from "./scope";
 import { muted, OpenThread, type Thread } from "./shared";
-import { INITIAL_OPERATION_LIMIT, WorkspaceReader, type Files } from "./workspace";
+import { WorkspaceReader, type Files } from "./workspace";
 
 export interface Workspace {
   key: string;

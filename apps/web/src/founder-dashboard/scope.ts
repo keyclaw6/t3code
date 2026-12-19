@@ -6,6 +6,7 @@ import type { EnvironmentId } from "@t3tools/contracts";
 import type { Metric, Outbound, Pending } from "./records";
 
 export const COMPANY = "founder.company";
+export const INITIAL_OPERATION_LIMIT = 24;
 
 export type Project = Pick<EnvironmentProject, "id" | "environmentId" | "workspaceRoot">;
 type Owner = Pick<EnvironmentThreadShell, "projectId" | "environmentId">;
@@ -82,13 +83,28 @@ export function operationPage(
     .map(({ path }) => path);
 }
 
-export function selectOperationsToRead(
-  page: readonly string[],
-  hot: ReadonlySet<string>,
+export function planOperationReads(
+  paths: readonly string[],
+  limit: number,
+  known: ReadonlySet<string> | undefined,
   cached: ReadonlySet<string>,
-  refreshHot: boolean,
+  refresh: boolean,
+  hotLimit = INITIAL_OPERATION_LIMIT,
 ) {
-  return page.filter((path) => !cached.has(path) || (refreshHot && hot.has(path)));
+  const page = operationPage(paths, limit, known);
+  const hot = refresh ? new Set(page.slice(0, hotLimit)) : undefined;
+  const toFetch = page.filter((path) => !cached.has(path) || Boolean(hot?.has(path)));
+  return { page, toFetch };
+}
+
+function groupBySpace<TSpace extends { readonly groupKey: string }>(spaces: readonly TSpace[]) {
+  const byGroup = new Map<string, TSpace[]>();
+  for (const space of spaces) {
+    const list = byGroup.get(space.groupKey);
+    if (list) list.push(space);
+    else byGroup.set(space.groupKey, [space]);
+  }
+  return byGroup;
 }
 
 function groupThread<
@@ -115,12 +131,7 @@ export function mergePendingItems<
   },
 >(spaces: readonly TSpace[]) {
   type TThread = TSpace["threads"][number];
-  const byGroup = new Map<string, TSpace[]>();
-  for (const space of spaces) {
-    const list = byGroup.get(space.groupKey);
-    if (list) list.push(space);
-    else byGroup.set(space.groupKey, [space]);
-  }
+  const byGroup = groupBySpace(spaces);
   const merged = new Map<
     string,
     { readonly space: TSpace; readonly item: Pending; readonly thread: TThread | undefined }
@@ -165,12 +176,7 @@ export function mergeOutboundRows<
   },
 >(spaces: readonly TSpace[]) {
   type TThread = TSpace["threads"][number];
-  const byGroup = new Map<string, TSpace[]>();
-  for (const space of spaces) {
-    const list = byGroup.get(space.groupKey);
-    if (list) list.push(space);
-    else byGroup.set(space.groupKey, [space]);
-  }
+  const byGroup = groupBySpace(spaces);
   const merged = new Map<
     string,
     {
@@ -248,12 +254,7 @@ export function mergeCompanyOverviews<
       | undefined;
   },
 >(spaces: readonly TSpace[]): CompanyOverview[] {
-  const byGroup = new Map<string, TSpace[]>();
-  for (const space of spaces) {
-    const list = byGroup.get(space.groupKey);
-    if (list) list.push(space);
-    else byGroup.set(space.groupKey, [space]);
-  }
+  const byGroup = groupBySpace(spaces);
   const result: CompanyOverview[] = [];
   for (const [groupKey, members] of byGroup) {
     const loaded = members.filter((space) => space.files != null);
