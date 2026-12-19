@@ -11,16 +11,14 @@ import { useEnvironmentScope } from "~/state/session";
 import { useAtomCommand } from "~/state/use-atom-command";
 import type { Workspace } from "./Dashboard";
 import { category, images, isAutonomous, requestHold, type Outbound } from "./records";
-import { originThread } from "./scope";
-import { card, muted, OpenThread, ThreadReply, Visual } from "./shared";
+import { card, muted, OpenThread, ThreadReply, Visual, type Thread } from "./shared";
 import { HOLDS, OPERATIONS, OUTBOUND, read } from "./workspace";
 
-type Entry = { row: Outbound; space: Workspace };
+type Entry = { row: Outbound; space: Workspace; thread: Thread | undefined };
 
-function BreakIn({ row, space }: Entry) {
+function BreakIn({ row, space, thread }: Entry) {
   const { project } = space;
   const { environmentId, workspaceRoot } = project;
-  const thread = originThread(row, project, space.threads);
   const writable = useEnvironmentScope(environmentId, AuthFilesystemWriteScope);
   const write = useAtomCommand(projectEnvironment.writeFile);
   const gt = useGT();
@@ -111,7 +109,7 @@ function BreakIn({ row, space }: Entry) {
   );
 }
 
-function RecordCard({ row, space }: Entry) {
+function RecordCard({ row, space, thread }: Entry) {
   const gt = useGT();
   const [open, setOpen] = useState(false);
   const before = row.assets?.before ?? row.before;
@@ -186,13 +184,21 @@ function RecordCard({ row, space }: Entry) {
         </Button>
       </div>
       <Sheet open={open} onOpenChange={setOpen}>
-        {open && <BreakIn row={row} space={space} />}
+        {open && <BreakIn row={row} space={space} thread={thread} />}
       </Sheet>
     </article>
   );
 }
 
-export function OutboundFeed({ spaces, more }: { spaces: Workspace[]; more: () => void }) {
+export function OutboundFeed({
+  spaces,
+  entries,
+  more,
+}: {
+  spaces: Workspace[];
+  entries: readonly Entry[];
+  more: () => void;
+}) {
   const gt = useGT();
   const filters = {
     all: gt`All`,
@@ -203,13 +209,12 @@ export function OutboundFeed({ spaces, more }: { spaces: Workspace[]; more: () =
   };
   const [filter, setFilter] = useState("all");
   const [autonomous, setAutonomous] = useState(false);
-  const rows = spaces
-    .flatMap((space) => (space.files?.rows ?? []).map((row) => ({ space, row })))
+  const rows = entries
     .filter(
       ({ row }) =>
         (filter === "all" || category(row) === filter) && (!autonomous || isAutonomous(row)),
     )
-    .sort((a, b) => Date.parse(b.row.at) - Date.parse(a.row.at));
+    .toSorted((a, b) => Date.parse(b.row.at) - Date.parse(a.row.at));
   return (
     <>
       <h2 className="text-xl font-semibold tracking-tight">
@@ -256,7 +261,7 @@ export function OutboundFeed({ spaces, more }: { spaces: Workspace[]; more: () =
       <div className="grid items-start gap-4 @3xl:grid-cols-2">
         {rows.map((entry) => (
           <RecordCard
-            key={JSON.stringify([entry.space.key, !!entry.row.operation, entry.row.ref])}
+            key={JSON.stringify([entry.space.groupKey, !!entry.row.operation, entry.row.ref])}
             {...entry}
           />
         ))}

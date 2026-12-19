@@ -25,7 +25,6 @@ import { environmentThreadDetails, threadEnvironment } from "~/state/threads";
 import { useOrchestrationCommand } from "~/state/use-orchestration-command";
 import { questionCommand } from "./answers";
 import { images, type Pending } from "./records";
-import { originThread } from "./scope";
 import { card, muted, OpenThread, ThreadReply, Visual, type Thread } from "./shared";
 import type { Workspace } from "./Dashboard";
 
@@ -192,8 +191,13 @@ function ThreadCard({ thread, space }: { thread: Thread; space: Workspace }) {
   );
 }
 
-function FileCard({ item, space }: { item: Pending; space: Workspace }) {
-  const thread = originThread(item, space.project, space.threads);
+interface PendingEntry {
+  readonly item: Pending;
+  readonly space: Workspace;
+  readonly thread: Thread | undefined;
+}
+
+function FileCard({ item, space, thread }: PendingEntry) {
   const gt = useGT();
   return (
     <article className={card}>
@@ -226,17 +230,20 @@ function FileCard({ item, space }: { item: Pending; space: Workspace }) {
   );
 }
 
-export function Approvals({ spaces }: { spaces: Workspace[] }) {
-  const files = spaces.flatMap((space) =>
-    (space.files?.pending ?? []).map((item) => ({ space, item })),
-  );
+export function Approvals({
+  spaces,
+  pending,
+}: {
+  spaces: Workspace[];
+  pending: readonly PendingEntry[];
+}) {
   const live = spaces.flatMap((space) => space.waits.map((thread) => ({ space, thread })));
   const errands = [
-    ...files.filter(({ item }) => item.kind === "errand"),
+    ...pending.filter(({ item }) => item.kind === "errand"),
     ...live.filter(({ thread }) => waitsOnlyOnUserAction(thread)),
   ];
   const decisions = [
-    ...files
+    ...pending
       .filter(({ item }) => item.kind !== "errand")
       .sort(
         (a, b) =>
@@ -273,7 +280,11 @@ export function Approvals({ spaces }: { spaces: Workspace[] }) {
                 {rows.map((entry) =>
                   "item" in entry ? (
                     <FileCard
-                      key={JSON.stringify([entry.space.key, entry.item.ref, entry.item.version])}
+                      key={JSON.stringify([
+                        entry.space.groupKey,
+                        entry.item.ref,
+                        entry.item.version ?? null,
+                      ])}
                       {...entry}
                     />
                   ) : (

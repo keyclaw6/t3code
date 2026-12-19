@@ -29,12 +29,24 @@ import { liveShellEnvironmentIdsAtom } from "~/state/shell";
 import { Approvals } from "./Approvals";
 import { OutboundFeed } from "./Outbound";
 import { Overview } from "./Overview";
-import { belongsTo, COMPANY, selectThreads, sinceLastVisit, waiting } from "./scope";
+import type { Outbound } from "./records";
+import {
+  belongsTo,
+  COMPANY,
+  mergeCompanyOverviews,
+  mergeOutboundRows,
+  mergePendingItems,
+  selectThreads,
+  sinceLastVisit,
+  waiting,
+} from "./scope";
 import { muted, OpenThread, type Thread } from "./shared";
-import { WorkspaceReader, type Files } from "./workspace";
+import { INITIAL_OPERATION_LIMIT, WorkspaceReader, type Files } from "./workspace";
 
 export interface Workspace {
   key: string;
+  groupKey: string;
+  groupName: string;
   project: SidebarProjectGroupMember;
   label: string;
   threads: Thread[];
@@ -42,7 +54,15 @@ export interface Workspace {
   files: Files | null | undefined;
 }
 
-function Movement({ storageKey, spaces }: { storageKey: string; spaces: Workspace[] }) {
+function Movement({
+  storageKey,
+  spaces,
+  outboundRows,
+}: {
+  storageKey: string;
+  spaces: Workspace[];
+  outboundRows: readonly Outbound[];
+}) {
   const [previous] = useState(() =>
     readLocalStorageValue(storageKey, null, Schema.NullOr(Schema.Number)),
   );
@@ -51,11 +71,7 @@ function Movement({ storageKey, spaces }: { storageKey: string; spaces: Workspac
     writeLocalStorageValue(storageKey, Date.now(), 0, Schema.Number);
   }, [storageKey]);
   const threads = spaces.flatMap((s) => s.threads);
-  const movement = sinceLastVisit(
-    previous,
-    threads,
-    spaces.flatMap((s) => s.files?.rows ?? []),
-  );
+  const movement = sinceLastVisit(previous, threads, outboundRows);
   const running = threads.filter(
     (thread) => thread.runtime?.status === "running" && !waiting(thread),
   );
@@ -98,7 +114,7 @@ export default function Dashboard() {
   const groups = useSidebarProjectGroups().filter((group) => !group.isScratch && !group.archived);
   const [focus, setFocus] = useLocalStorage(COMPANY, "", Schema.String);
   const [tab, setTab] = useState("approvals");
-  const [limit, setLimit] = useState(24);
+  const [limit, setLimit] = useState(INITIAL_OPERATION_LIMIT);
   const [refresh, setRefresh] = useState(0);
   const [sources, setSources] = useState<Record<string, Files | null>>({});
   const shells = useQuietThreadShells();
@@ -112,24 +128,36 @@ export default function Dashboard() {
       (!focus || projects.some((project) => env.environmentId === project.environmentId)),
   );
   const threads = selectThreads(shells, projects, live);
-  const spaces: Workspace[] = projects
-    .filter((project) => live.has(project.environmentId))
-    .map((project) => {
-      const key = JSON.stringify([project.environmentId, project.id, project.workspaceRoot]);
-      const owned = threads.filter((thread) => belongsTo(thread, project));
-      const files = sources[key];
-      const label = [
-        /^# (.+?) — /m.exec(files?.authority ?? "")?.[1] ?? project.title,
-        project.environmentLabel,
-      ]
-        .filter(Boolean)
-        .join(" · ");
-      return { key, project, label, threads: owned, waits: owned.filter(waiting), files };
-    });
-  const waits = spaces.reduce(
-    (sum, space) => sum + space.waits.length + (space.files?.pending.length ?? 0),
-    0,
-  );
+  const spaces: Workspace[] = selected.flatMap((group) => {
+    const groupName = /^zynexbot$/i.test(group.displayName) ? "ZynexGroup" : group.displayName;
+    return group.memberProjects
+      .filter((project) => !project.archivedAt && live.has(project.environmentId))
+      .map((project) => {
+        const key = JSON.stringify([project.environmentId, project.id, project.workspaceRoot]);
+        const owned = threads.filter((thread) => belongsTo(thread, project));
+        const files = sources[key];
+        const label = [
+          /^# (.+?) — /m.exec(files?.authority ?? "")?.[1] ?? groupName,
+          project.environmentLabel,
+        ]
+          .filter(Boolean)
+          .join(" · ");
+        return {
+          key,
+          groupKey: group.projectKey,
+          groupName,
+          project,
+          label,
+          threads: owned,
+          waits: owned.filter(waiting),
+          files,
+        };
+      });
+  });
+  const pendingItems = mergePendingItems(spaces);
+  const outboundEntries = mergeOutboundRows(spaces);
+  const overviews = mergeCompanyOverviews(spaces);
+  const waits = spaces.reduce((sum, space) => sum + space.waits.length, 0) + pendingItems.length;
   const storageKey = "founder.lastVisitedAt:" + focus;
   const tabs = [
     { id: "approvals", label: gt`Approvals`, Icon: InboxIcon },
@@ -232,7 +260,14 @@ export default function Dashboard() {
               </p>
             )}
           </div>
-          {!!spaces.length && <Movement key={storageKey} storageKey={storageKey} spaces={spaces} />}
+          {!!spaces.length && (
+            <Movement
+              key={storageKey}
+              storageKey={storageKey}
+              spaces={spaces}
+              outboundRows={outboundEntries.map((entry) => entry.row)}
+            />
+          )}
           <nav className="flex flex-wrap gap-1">
             {tabs.map(({ id, label, Icon }) => (
               <Button
@@ -249,11 +284,15 @@ export default function Dashboard() {
             ))}
           </nav>
           {tab === "approvals" ? (
-            <Approvals spaces={spaces} />
+            <Approvals spaces={spaces} pending={pendingItems} />
           ) : tab === "outbound" ? (
-            <OutboundFeed spaces={spaces} more={() => setLimit(limit + 48)} />
+            <OutboundFeed
+              spaces={spaces}
+              entries={outboundEntries}
+              more={() => setLimit(limit + 48)}
+            />
           ) : (
-            spaces.map((space) => <Overview key={space.key} space={space} />)
+            overviews.map((overview) => <Overview key={overview.groupKey} overview={overview} />)
           )}
         </div>
       </div>

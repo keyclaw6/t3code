@@ -9,8 +9,8 @@ import {
   DialogPopup,
   DialogTitle,
 } from "~/components/ui/dialog";
-import type { Workspace } from "./Dashboard";
 import { parseAuthority, parsePlan } from "./records";
+import type { CompanyOverview } from "./scope";
 import { card, muted } from "./shared";
 import { AUTHORITY, METRICS, PLAN } from "./workspace";
 
@@ -56,11 +56,10 @@ function Missing({ path }: { path: string }) {
   );
 }
 
-export function Overview({ space }: { space: Workspace }) {
-  const { files, label } = space;
-  if (!files) return null;
-  const { sections, planUrl } = parseAuthority(files.authority ?? "");
-  const horizons = parsePlan(files.plan ?? "");
+export function Overview({ overview }: { overview: CompanyOverview }) {
+  const { label, authority, plan, metrics } = overview;
+  const { sections, planUrl } = parseAuthority(authority ?? "");
+  const horizons = parsePlan(plan ?? "");
   return (
     <section className="space-y-4">
       <h2 className="text-xl font-semibold tracking-tight">{label}</h2>
@@ -68,14 +67,14 @@ export function Overview({ space }: { space: Workspace }) {
         <h3 className="font-semibold">
           <T>Metrics</T>
         </h3>
-        {files.metrics === null && <Missing path={METRICS} />}
-        {files.metrics?.length === 0 && (
+        {metrics === null && <Missing path={METRICS} />}
+        {metrics?.length === 0 && (
           <p className={muted}>
             <T>No readings yet.</T>
           </p>
         )}
         <div className="grid gap-4 @sm:grid-cols-2 @3xl:grid-cols-4">
-          {files.metrics?.map((metric) => (
+          {metrics?.map((metric) => (
             <div key={metric.label}>
               <div className={muted}>{metric.label}</div>
               <div className="text-2xl font-semibold tabular-nums">
@@ -99,7 +98,7 @@ export function Overview({ space }: { space: Workspace }) {
             <h3 className="font-semibold">
               <T>Living Horizons & Pivot Log</T>
             </h3>
-            {files.plan && <Source path={PLAN} contents={files.plan} />}
+            {plan && <Source path={PLAN} contents={plan} />}
           </div>
           {planUrl && (
             <a
@@ -112,7 +111,7 @@ export function Overview({ space }: { space: Workspace }) {
               <ExternalLinkIcon className="size-3" />
             </a>
           )}
-          {files.plan === null && !planUrl && <Missing path={PLAN} />}
+          {plan === null && !planUrl && <Missing path={PLAN} />}
           <Sections sections={horizons} />
         </article>
         <article className={card}>
@@ -120,10 +119,10 @@ export function Overview({ space }: { space: Workspace }) {
             <h3 className="font-semibold">
               <T>Autonomy Map</T>
             </h3>
-            {files.authority && <Source path={AUTHORITY} contents={files.authority} />}
+            {authority && <Source path={AUTHORITY} contents={authority} />}
           </div>
-          {files.authority === null && <Missing path={AUTHORITY} />}
-          {files.authority && !sections.length && (
+          {authority === null && <Missing path={AUTHORITY} />}
+          {authority && !sections.length && (
             <p className={muted}>
               <T>See the source for this format.</T>
             </p>

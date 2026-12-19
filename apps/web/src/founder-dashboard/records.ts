@@ -74,6 +74,7 @@ export type Outbound = typeof outbound.Type & {
   readonly operation?: typeof operation.Type;
 };
 export type Pending = typeof pending.Type;
+export type Metric = ReturnType<typeof parseMetrics>[number];
 const decodeMetrics = Schema.decodeUnknownSync(Schema.Union([metrics, Schema.Struct({ metrics })]));
 const isHoldFile = Schema.is(
   Schema.Struct({

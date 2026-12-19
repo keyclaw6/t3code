@@ -12,7 +12,17 @@ import {
   parsePlan,
   requestHold,
 } from "./records";
-import { operationPage, originThread, selectThreads, sinceLastVisit, waiting } from "./scope";
+import {
+  mergeCompanyOverviews,
+  mergeOutboundRows,
+  mergePendingItems,
+  operationPage,
+  originThread,
+  selectOperationsToRead,
+  selectThreads,
+  sinceLastVisit,
+  waiting,
+} from "./scope";
 
 const at = "2026-12-19T10:00:00Z";
 const row = { type: "website_change", ref: "launch", lane: "web", at, state: "proposed" };
@@ -239,5 +249,141 @@ describe("live threads", () => {
         [{ at }],
       ),
     ).toEqual({ completed: 1, changed: 1 });
+  });
+
+  it("merges multi-machine copies of one company group without merging across companies", () => {
+    const omarchy = {
+      ...first,
+      environmentLabel: "omarchy",
+    };
+    const asus = {
+      ...second,
+      environmentLabel: "asus",
+    };
+    const otherProject = {
+      environmentId: a,
+      id: ProjectId.make("other"),
+      workspaceRoot: "/other",
+      environmentLabel: "omarchy",
+    };
+    const ask = parsePending(
+      '{"ref":"ask-1","version":2,"question":"Ship?","origin":{"threadId":"same","environmentId":"b"}}',
+    )!;
+    const opOld = parseOperation(
+      JSON.stringify({
+        id: "op-1",
+        status: "attempting",
+        target: "Gmail reply",
+        updated_at: "2026-12-19T09:00:00Z",
+      }),
+    );
+    const opNew = parseOperation(
+      JSON.stringify({
+        id: "op-1",
+        status: "provider_accepted",
+        target: "Gmail reply",
+        updated_at: "2026-12-19T10:00:00Z",
+        provider_result: "msg:9",
+      }),
+    );
+    const syncedOutbound = { ...row, ref: "send-1", threadId: "same" };
+    const spaces = [
+      {
+        groupKey: "repo:zynexbot",
+        groupName: "ZynexGroup",
+        project: omarchy,
+        threads: [],
+        files: {
+          authority: "# ZynexGroup — Policy\n",
+          plan: null,
+          metrics: null,
+          pending: [ask],
+          rows: [opOld, syncedOutbound],
+        },
+      },
+      {
+        groupKey: "repo:zynexbot",
+        groupName: "ZynexGroup",
+        project: asus,
+        threads: [two],
+        files: {
+          authority: "# ZynexGroup — Policy\n",
+          plan: "## Horizon\nShip",
+          metrics: [{ label: "Sites", value: 4, asOf: at }],
+          pending: [ask],
+          rows: [opNew, syncedOutbound],
+        },
+      },
+      {
+        groupKey: "repo:klarkladde",
+        groupName: "Klarkladde",
+        project: otherProject,
+        threads: [],
+        files: {
+          authority: null,
+          plan: null,
+          metrics: null,
+          pending: [ask],
+          rows: [opNew],
+        },
+      },
+    ];
+
+    const pending = mergePendingItems(spaces);
+    expect(pending).toHaveLength(2);
+    expect(pending[0]).toMatchObject({
+      space: { project: { environmentId: b } },
+      item: ask,
+      thread: two,
+    });
+    expect(pending[1]).toMatchObject({
+      space: { groupKey: "repo:klarkladde" },
+      thread: undefined,
+    });
+
+    const outbound = mergeOutboundRows(spaces);
+    expect(outbound).toHaveLength(3);
+    expect(
+      outbound.find((e) => e.space.groupKey === "repo:zynexbot" && e.row.ref === "op-1"),
+    ).toMatchObject({
+      space: { project: { environmentId: b } },
+      row: { state: "provider_accepted", receipt: "msg:9" },
+    });
+    expect(
+      outbound.find((e) => e.space.groupKey === "repo:zynexbot" && e.row.ref === "send-1"),
+    ).toMatchObject({
+      space: { project: { environmentId: b } },
+      thread: two,
+    });
+
+    const overviews = mergeCompanyOverviews(spaces);
+    expect(overviews).toHaveLength(2);
+    expect(overviews[0]).toEqual({
+      groupKey: "repo:zynexbot",
+      label: "ZynexGroup · omarchy, asus",
+      authority: "# ZynexGroup — Policy\n",
+      plan: "## Horizon\nShip",
+      metrics: [{ label: "Sites", value: 4, asOf: at }],
+    });
+    expect(overviews[1]).toEqual({
+      groupKey: "repo:klarkladde",
+      label: "Klarkladde · omarchy",
+      authority: null,
+      plan: null,
+      metrics: null,
+    });
+  });
+
+  it("reads only newly paged files on Load more and only hot plus uncached files on refresh", () => {
+    const page1 = ["op-01", "op-02", "op-03"];
+    const page2 = [...page1, "op-04", "op-05"];
+    const hot = new Set(["op-01", "op-02"]);
+    const cached = new Set(page1);
+    expect(selectOperationsToRead(page2, new Set(), cached, false)).toEqual(["op-04", "op-05"]);
+    expect(selectOperationsToRead(["op-new", ...page2], hot, new Set(page2), true)).toEqual([
+      "op-new",
+      "op-01",
+      "op-02",
+    ]);
   });
 });
