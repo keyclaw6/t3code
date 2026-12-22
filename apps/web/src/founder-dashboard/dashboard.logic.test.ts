@@ -11,6 +11,10 @@ import { describe, expect, it } from "vite-plus/test";
 import { questionCommand } from "./answers";
 import {
   canDisableScheduledTask,
+  computeLaneStreaks,
+  detectLegacyArtifact,
+  stripTechnicalIds,
+  summarizeLegacyDecider,
   evaluateLiveTimer,
   extractCopySection,
   formatDecisionReply,
@@ -22,10 +26,15 @@ import {
   parseDecisionFile,
   parseDecisionsLog,
   parseDepartmentState,
+  parseHeaderedCopy,
   parseMissionFile,
   parseNonGoals,
+  parseRecordedLeadThread,
   parseStrictInstant,
+  parseThreeHorizonPlan,
   parseTimedLanes,
+  parseVisualFence,
+  reflowCopyText,
 } from "./decisions";
 import {
   category,
@@ -39,6 +48,7 @@ import {
   requestHold,
 } from "./records";
 import {
+  buildAttentionQueue,
   decisionPage,
   mergeCompanyOverviews,
   mergeDecisions,
@@ -47,6 +57,8 @@ import {
   operationPage,
   originThread,
   planOperationReads,
+  resolveDecisionRoute,
+  selectActiveJobs,
   selectThreads,
   sinceLastVisit,
   waiting,
@@ -958,5 +970,749 @@ describe("v2 decisions, live timers, blob receipts & provenance merge", () => {
     );
     expect(plainSection).toBe("Hello world\nSecond line\n");
     expect(await gitTextBlobId(plainSection!)).toBe("c58903bd79a395051755b3b0fe9c2a96199b17d9");
+  });
+
+  it("parses declarative visual fences safely and rejects percentages or malformed rows", () => {
+    const kpi = parseVisualFence(
+      "kpi",
+      "Active pilots | 3 | +1 this week\nConversion \\| net | 12% | measured",
+    );
+    expect(kpi).toEqual({
+      kind: "kpi",
+      rows: [
+        { label: "Active pilots", value: "3", note: "+1 this week" },
+        { label: "Conversion | net", value: "12%", note: "measured" },
+      ],
+    });
+
+    const barsRatio = parseVisualFence("bars", "Pilot seats | 3 | 10 | filled\nDrafts | 2/5");
+    expect(barsRatio).toMatchObject({
+      kind: "bars",
+      mode: "ratio",
+      rows: [
+        { label: "Pilot seats", value: 3, max: 10, display: "3/10 filled" },
+        { label: "Drafts", value: 2, max: 5, display: "2/5" },
+      ],
+    });
+
+    const barsCount = parseVisualFence("bars", "Facebook | 14 | posts\nLinkedIn | 7 | posts");
+    expect(barsCount).toMatchObject({
+      kind: "bars",
+      mode: "count",
+      rows: [
+        { label: "Facebook", value: 14, max: 14 },
+        { label: "LinkedIn", value: 7, max: 14 },
+      ],
+    });
+
+    // Reject bare percentages and mixed ratio+count
+    expect(parseVisualFence("bars", "Progress | 82%")).toBeNull();
+    expect(parseVisualFence("bars", "A | 3/10\nB | 5")).toBeNull();
+
+    const timeline = parseVisualFence(
+      "timeline",
+      "done | Dec 18 | Landing page live\nnow | Dec 22 | Page setup approval\nblocked | Dec 24 | Paid ads",
+    );
+    expect(timeline).toEqual({
+      kind: "timeline",
+      rows: [
+        { status: "done", date: "Dec 18", event: "Landing page live" },
+        { status: "now", date: "Dec 22", event: "Page setup approval" },
+        { status: "blocked", date: "Dec 24", event: "Paid ads" },
+      ],
+    });
+    expect(parseVisualFence("timeline", "bogus | Dec 22 | Bad status")).toBeNull();
+
+    const compare = parseVisualFence(
+      "compare",
+      "Factor | Option A (Recommended) | Option B\nCost | 0 kr | 500 kr",
+    );
+    expect(compare).toEqual({
+      kind: "compare",
+      headers: ["Factor", "Option A (Recommended)", "Option B"],
+      rows: [["Cost", "0 kr", "500 kr"]],
+    });
+    expect(parseVisualFence("compare", "A | B\nonly-one-cell")).toBeNull();
+    expect(parseVisualFence("unknown", "A | B")).toBeNull();
+  });
+
+  it("reflows soft-wrapped copy, parses headered email/page copy, and detects legacy artifacts truthfully", () => {
+    const reflowed = reflowCopyText(
+      "Første linje\nder fortsætter her.\n\nAndet afsnit\nmed blødt linjeskift.\n- Punkt 1\n- Punkt 2",
+    );
+    expect(reflowed).toBe(
+      "Første linje der fortsætter her.\n\nAndet afsnit med blødt linjeskift.\n- Punkt 1\n- Punkt 2",
+    );
+
+    const email = parseHeaderedCopy(
+      "From: kb@zynexgroup.com\nTo: host@example.dk\nSubject: Nettilmelding\n\nHej Peter,\nVi er klar.",
+    );
+    expect(email.headers).toEqual([
+      { key: "From", value: "kb@zynexgroup.com" },
+      { key: "To", value: "host@example.dk" },
+      { key: "Subject", value: "Nettilmelding" },
+    ]);
+    expect(email.body).toBe("Hej Peter,\nVi er klar.");
+
+    // Truthful legacy detection
+    expect(
+      detectLegacyArtifact(
+        {
+          artifact: null,
+          title: "First Facebook post",
+          copies: [{ path: "departments/social-media/queue/post-1.md", heading: "Text" }],
+          images: [],
+          raw: "Same text for LinkedIn later.",
+        },
+        "Klarkladde",
+        ["Hej alle"],
+      ),
+    ).toEqual({
+      type: "post",
+      platforms: ["facebook", "linkedin"],
+      publisher: "Klarkladde",
+    });
+
+    // Never invents a platform when uncertain
+    expect(
+      detectLegacyArtifact(
+        {
+          artifact: null,
+          title: "Choose accounting vendor",
+          copies: [],
+          images: [],
+          raw: "Compare vendors.",
+        },
+        "Klarkladde",
+        [],
+      ),
+    ).toBeNull();
+  });
+
+  it("parses v2.2 decision artifact, reviews, planning fields, and folds artifact images into receipts", () => {
+    const doc = parseDecisionFile(
+      "decisions/2026-12-22-cover.md",
+      [
+        "# Godkend forsidebillede til Facebook og LinkedIn?",
+        "```json decision",
+        JSON.stringify({
+          schema: 2,
+          status: "waiting",
+          version: 2,
+          lane: "social-pages",
+          dueBy: "2026-12-24T12:00:00+01:00",
+          blocks: "LinkedIn Page launch",
+          ifNoAnswer: "Page stays unpublished",
+          priority: 1,
+          artifact: {
+            type: "page",
+            platform: "facebook",
+            publisher: "Klarkladde",
+            cover: "design/fb-cover.png",
+            logo: "design/logo.png",
+          },
+          reviews: [
+            {
+              version: 1,
+              by: "Kristian Bilstrup",
+              at: "2026-12-19T14:00:00+01:00",
+              outcome: "edited",
+              said: "Fjern tekst-overlap i venstre side",
+              seen: ["design/fb-cover-v1.png@1111111111111111111111111111111111111111"],
+            },
+          ],
+        }),
+        "```",
+        "",
+        "Opdateret forside uden tekst-overlap.",
+      ].join("\n"),
+    );
+
+    expect(doc.parseError).toBeNull();
+    expect(doc.dueBy).toBe("2026-12-24T12:00:00+01:00");
+    expect(doc.blocks).toBe("LinkedIn Page launch");
+    expect(doc.ifNoAnswer).toBe("Page stays unpublished");
+    expect(doc.priority).toBe(1);
+    expect(doc.artifact).toMatchObject({ type: "page", platform: "facebook" });
+    expect(doc.images).toEqual(["design/fb-cover.png", "design/logo.png"]);
+    expect(doc.reviews).toHaveLength(1);
+    expect(doc.reviews[0]?.outcome).toBe("edited");
+
+    const replyWithOutcome = formatDecisionReply({
+      actor: "Kristian Bilstrup",
+      company: "Klarkladde",
+      decision: doc,
+      answer: "Approved",
+      outcome: "unchanged",
+      fallbackNote: "If this isn't yours, pass it to the lead.",
+    });
+    expect(replyWithOutcome).toContain("Outcome: unchanged");
+    expect(replyWithOutcome).toContain("If this isn't yours, pass it to the lead.");
+  });
+
+  it("routes silent decision replies in strict 5-step priority order and queues fallback safely", () => {
+    const mkThread = (id: string, title: string, extra: Record<string, unknown> = {}) => ({
+      id: ThreadId.make(id),
+      environmentId: envAsus,
+      projectId: projId,
+      title,
+      archivedAt: null,
+      deletedAt: null,
+      settledOverride: null,
+      pinnedAt: null,
+      updatedAt: "2026-12-22T10:00:00Z",
+      lineage: {
+        parentThreadId: null,
+        relationshipToParent: null,
+        rootThreadId: ThreadId.make(id),
+      },
+      delegatedFrom: null,
+      handoff: null,
+      ...extra,
+    });
+
+    const tLead = mkThread("t-lead", "Klarkladde CEO", { updatedAt: "2026-12-22T09:00:00Z" });
+    const tOrigin = mkThread("t-origin", "Social batch 2", { updatedAt: "2026-12-22T08:00:00Z" });
+    const tOverride = mkThread("t-override", "Custom thread", {
+      updatedAt: "2026-12-22T07:00:00Z",
+    });
+    const tSubagent = mkThread("t-sub", "Screen 03", {
+      lineage: {
+        parentThreadId: tOrigin.id,
+        relationshipToParent: "subagent" as const,
+        rootThreadId: tOrigin.id,
+      },
+      updatedAt: "2026-12-22T12:00:00Z",
+    });
+    const tSettled = mkThread("t-settled", "Done thread", {
+      settledOverride: "settled" as const,
+      updatedAt: "2026-12-22T13:00:00Z",
+    });
+    const member = {
+      project: { id: projId, environmentId: envAsus, workspaceRoot: "/klarkladde" },
+      threads: [tLead, tOrigin, tOverride, tSubagent, tSettled],
+    };
+
+    expect(
+      parseRecordedLeadThread("# Klarkladde Lead\n- **Lead thread:** `asus/t-lead`\n"),
+    ).toEqual({ environmentId: "asus", threadId: "t-lead" });
+
+    // 1. One-off override beats origin & lead
+    expect(
+      resolveDecisionRoute({
+        origin: { environmentId: envAsus, threadId: tOrigin.id },
+        members: [member],
+        recordedLead: { environmentId: envAsus, threadId: tLead.id },
+        oneOffOverride: { environmentId: envAsus, threadId: tOverride.id },
+        savedOverride: null,
+      }),
+    ).toMatchObject({ thread: tOverride, source: "override", dispatchMode: "auto" });
+
+    // 2. Origin beats lead
+    expect(
+      resolveDecisionRoute({
+        origin: { environmentId: envAsus, threadId: tOrigin.id },
+        members: [member],
+        recordedLead: { environmentId: envAsus, threadId: tLead.id },
+        oneOffOverride: null,
+        savedOverride: null,
+      }),
+    ).toMatchObject({ thread: tOrigin, source: "origin", dispatchMode: "auto" });
+
+    // 3. Recorded lead catches unbound legacy decisions silently
+    expect(
+      resolveDecisionRoute({
+        origin: null,
+        members: [member],
+        recordedLead: { environmentId: envAsus, threadId: tLead.id },
+        oneOffOverride: null,
+        savedOverride: null,
+      }),
+    ).toMatchObject({ thread: tLead, source: "lead", dispatchMode: "auto" });
+
+    // 3b. A thread titled "<Company> CEO" without explicit recordedLead NEVER routes as "lead" (FORK.md)
+    expect(
+      resolveDecisionRoute({
+        origin: null,
+        members: [{ project: member.project, threads: [tLead] }],
+        recordedLead: null,
+        oneOffOverride: null,
+        savedOverride: null,
+      }),
+    ).toMatchObject({ thread: tLead, source: "fallback", dispatchMode: "queue" });
+
+    // 5. Fallback skips subagents & settled threads and MUST use dispatchMode: "queue"
+    const onlyOther = mkThread("t-other", "Website fixes", { updatedAt: "2026-12-22T11:00:00Z" });
+    expect(
+      resolveDecisionRoute({
+        origin: null,
+        members: [{ project: member.project, threads: [tSubagent, tSettled, onlyOther] }],
+        recordedLead: null,
+        oneOffOverride: null,
+        savedOverride: null,
+      }),
+    ).toMatchObject({ thread: onlyOther, source: "fallback", dispatchMode: "queue" });
+  });
+
+  it("rolls up active subagents and multi-level delegated children onto top-level jobs in Teams", () => {
+    const mkShell = (id: string, title: string, overrides: Record<string, unknown> = {}) =>
+      ({
+        id: ThreadId.make(id),
+        environmentId: envAsus,
+        projectId: projId,
+        title,
+        archivedAt: null,
+        deletedAt: null,
+        settledOverride: null,
+        handoff: null,
+        lineage: {
+          parentThreadId: null,
+          relationshipToParent: null,
+          rootThreadId: ThreadId.make(id),
+        },
+        delegatedFrom: null,
+        runtime: { status: "idle", activityStartedAt: null },
+        latestRun: null,
+        source: { pendingRuntimeRequest: null },
+        runningSubagentCount: 0,
+        updatedAt: "2026-12-22T12:00:00Z",
+        ...overrides,
+      }) as never;
+
+    const parentWorking = mkShell("p-1", "Klarkladde CEO", {
+      runtime: { status: "running", activityStartedAt: "2026-12-22T11:50:00Z" },
+      runningSubagentCount: 2,
+    });
+    const parentDelegated = mkShell("p-2", "Add Dineo Bookkeeping System", {
+      runtime: { status: "idle", activityStartedAt: null },
+      latestRun: { status: "completed", startedAt: "2026-12-22T11:00:00Z" },
+    });
+    const childSubagent1 = mkShell("c-1", "Screen 03", {
+      lineage: {
+        parentThreadId: ThreadId.make("p-1"),
+        relationshipToParent: "subagent",
+        rootThreadId: ThreadId.make("p-1"),
+      },
+      runtime: { status: "running", activityStartedAt: "2026-12-22T11:55:00Z" },
+    });
+    const childDelegated = mkShell("c-2", "Screen 04", {
+      delegatedFrom: { environmentId: envAsus, threadId: ThreadId.make("p-2") },
+      runtime: { status: "running", activityStartedAt: "2026-12-22T11:56:00Z" },
+    });
+    const grandChild = mkShell("c-3", "Screen 05", {
+      lineage: {
+        parentThreadId: ThreadId.make("c-2"),
+        relationshipToParent: "subagent",
+        rootThreadId: ThreadId.make("c-2"),
+      },
+      runtime: { status: "running", activityStartedAt: "2026-12-22T11:57:00Z" },
+    });
+    const orphanHelper = mkShell("c-orphan", "Screen 99", {
+      lineage: {
+        parentThreadId: ThreadId.make("missing-parent"),
+        relationshipToParent: "subagent",
+        rootThreadId: ThreadId.make("missing-parent"),
+      },
+      runtime: { status: "running", activityStartedAt: "2026-12-22T11:58:00Z" },
+    });
+    const idleRoot = mkShell("p-idle", "Finished chat");
+
+    const summary = selectActiveJobs([
+      {
+        groupKey: "g-k",
+        groupName: "Klarkladde",
+        threads: [
+          parentWorking,
+          parentDelegated,
+          childSubagent1,
+          childDelegated,
+          grandChild,
+          orphanHelper,
+          idleRoot,
+        ],
+      },
+    ]);
+
+    expect(summary.orphanHelperCount).toBe(1);
+    expect(summary.jobs).toHaveLength(2);
+    // Direct working job comes first, deduplicating runningSubagentCount=2 against 1 visible child -> 2 (not 3!)
+    expect(summary.jobs[0]).toMatchObject({
+      mode: "working",
+      subagentCount: 2,
+      thread: { title: "Klarkladde CEO" },
+    });
+    // Delegated parent rolls up both child & grandchild -> 2 sub-agents
+    expect(summary.jobs[1]).toMatchObject({
+      mode: "delegated",
+      subagentCount: 2,
+      thread: { title: "Add Dineo Bookkeeping System" },
+    });
+  });
+
+  it("ranks Attention Queue into 4 tiers with anti-inflation and single-company priority tie-breaking", () => {
+    const now = Date.parse("2026-12-22T12:00:00Z");
+    const mkEntry = (
+      id: string,
+      json: Record<string, unknown>,
+      groupKey = "g-k",
+      companyName = "Klarkladde",
+    ) => {
+      const decision = parseDecisionFile(
+        `decisions/${id}.md`,
+        `# ${id}\n\`\`\`json decision\n${JSON.stringify({ schema: 2, status: "waiting", ...json })}\n\`\`\`\nQuestion?`,
+      );
+      return {
+        groupKey,
+        companyName,
+        decision,
+        space: {
+          key: groupKey,
+          groupKey,
+          groupName: companyName,
+          project: { id: projId, environmentId: envAsus, workspaceRoot: "/x" },
+          threads: [],
+          waits: [],
+        },
+        members: [],
+        thread: undefined,
+        authority: "",
+        stale: [],
+        conflict: null,
+      };
+    };
+
+    const dueSoon = mkEntry("d-due", {
+      dueBy: "2026-12-23T12:00:00Z",
+      readyAt: "2026-12-22T10:00:00Z",
+    });
+    const bareUrgent = mkEntry("d-bare-urgent", {
+      urgent: true,
+      artifact: { type: "post", platforms: ["facebook"] },
+      readyAt: "2026-12-22T09:00:00Z",
+    });
+    const blockerP2 = mkEntry("d-block-p2", {
+      blocks: "Launch",
+      priority: 2,
+      readyAt: "2026-12-20T09:00:00Z",
+    });
+    const blockerP1 = mkEntry("d-block-p1", {
+      blocks: "Billing",
+      priority: 1,
+      readyAt: "2026-12-22T08:00:00Z",
+    });
+    const errand = mkEntry("d-errand", { kind: "errand", readyAt: "2026-12-19T08:00:00Z" });
+    const prepared = mkEntry("d-prepared", { status: "prepared" });
+
+    const queueSingle = buildAttentionQueue({
+      spaces: [],
+      decisions: [bareUrgent, errand, blockerP2, blockerP1, dueSoon, prepared],
+      pending: [],
+      tasksByEnv: {},
+      offlineEnvs: new Map(),
+      snoozes: {},
+      sentReceipts: {},
+      now,
+      singleCompany: true,
+    });
+
+    // Prepared excluded from waiting queue; bare urgent stays in review_drafts (anti-inflation!)
+    expect(queueSingle.prepared).toHaveLength(1);
+    expect(
+      queueSingle.items.map(
+        (i) => `${i.tier}:${i.kind === "decision" ? i.entry.decision.id : i.key}`,
+      ),
+    ).toEqual([
+      "act_now:d-due",
+      "decide:d-block-p1",
+      "decide:d-block-p2",
+      "review_drafts:d-bare-urgent",
+      "only_you:d-errand",
+    ]);
+
+    // In All view (singleCompany: false), priority does NOT cross-company rank -> oldest readyAt wins
+    const queueAll = buildAttentionQueue({
+      spaces: [],
+      decisions: [blockerP2, blockerP1],
+      pending: [],
+      tasksByEnv: {},
+      offlineEnvs: new Map(),
+      snoozes: {},
+      sentReceipts: {},
+      now,
+      singleCompany: false,
+    });
+    expect(queueAll.items.map((i) => (i.kind === "decision" ? i.entry.decision.id : ""))).toEqual([
+      "d-block-p2",
+      "d-block-p1",
+    ]);
+  });
+
+  it("parses 3-horizon plans and computes truthful unchanged-approval streaks with batch dedupe", () => {
+    const plan = parseThreeHorizonPlan(
+      [
+        "# Klarkladde — Plan",
+        "Updated 2026-12-22",
+        "",
+        "## Pulse",
+        "All systems running.",
+        "",
+        "## Bottlenecks",
+        "- Waiting on Page setup",
+        "",
+        "## Overall Direction",
+        "Become Denmark's clearest bookkeeping assistant.",
+        "",
+        "## 2-Month Plan",
+        "Ship first 10 paid customers.",
+        "",
+        "## 2-Week Plan",
+        "Launch Facebook & LinkedIn pages.",
+      ].join("\n"),
+    );
+    expect(plan.isThreeHorizon).toBe(true);
+    expect(plan.updated).toBe("2026-12-22");
+    expect(plan.pulse).toContain("All systems");
+    expect(plan.bottlenecks).toContain("Page setup");
+    expect(plan.direction).toContain("bookkeeping assistant");
+    expect(plan.twoMonth).toContain("10 paid");
+    expect(plan.twoWeek).toContain("Facebook & LinkedIn");
+
+    const streaks = computeLaneStreaks([
+      // Batch with one unchanged + one edited -> whole batch counts as edited (breaks older streak!)
+      {
+        groupKey: "g-k",
+        companyName: "Klarkladde",
+        boardMembers: ["Kristian Bilstrup"],
+        capped: false,
+        decision: {
+          id: "dec-1",
+          lane: "fb-posts",
+          batch: "b1",
+          reviews: [
+            {
+              version: 1,
+              by: "Kristian Bilstrup",
+              at: "2026-12-18T10:00:00Z",
+              outcome: "unchanged",
+              words: "OK",
+              seen: [],
+            },
+          ],
+        },
+      },
+      {
+        groupKey: "g-k",
+        companyName: "Klarkladde",
+        boardMembers: ["Kristian Bilstrup"],
+        capped: false,
+        decision: {
+          id: "dec-2",
+          lane: "fb-posts",
+          batch: "b1",
+          reviews: [
+            {
+              version: 1,
+              by: "Kristian Bilstrup",
+              at: "2026-12-18T10:01:00Z",
+              outcome: "edited",
+              words: "Shorten hook",
+              seen: [],
+            },
+          ],
+        },
+      },
+      // Two newer unchanged approvals after the edited batch -> streak = 2
+      {
+        groupKey: "g-k",
+        companyName: "Klarkladde",
+        boardMembers: ["Kristian Bilstrup"],
+        capped: true,
+        decision: {
+          id: "dec-3",
+          lane: "fb-posts",
+          batch: null,
+          reviews: [
+            {
+              version: 1,
+              by: "Kristian Bilstrup",
+              at: "2026-12-19T10:00:00Z",
+              outcome: "unchanged",
+              words: "OK",
+              seen: [],
+            },
+          ],
+        },
+      },
+      {
+        groupKey: "g-k",
+        companyName: "Klarkladde",
+        boardMembers: ["Kristian Bilstrup"],
+        capped: false,
+        decision: {
+          id: "dec-4",
+          lane: "fb-posts",
+          batch: null,
+          reviews: [
+            {
+              version: 1,
+              by: "Kristian Bilstrup",
+              at: "2026-12-20T10:00:00Z",
+              outcome: "unchanged",
+              words: "OK",
+              seen: [],
+            },
+            // Non-board entry must be ignored
+            {
+              version: 2,
+              by: "Lead Agent",
+              at: "2026-12-21T10:00:00Z",
+              outcome: "rejected",
+              words: "Auto",
+              seen: [],
+            },
+          ],
+        },
+      },
+    ]);
+
+    expect(streaks).toHaveLength(1);
+    expect(streaks[0]).toMatchObject({
+      lane: "fb-posts",
+      reviewer: "Kristian Bilstrup",
+      consecutiveUnchanged: 2,
+      totalReviews: 3,
+      atLeast: false, // stopped at edited batch, not cap!
+    });
+
+    // Open decisions and partial sub-item answers must NEVER count toward a delegation streak!
+    const falseStreaks = computeLaneStreaks([
+      {
+        groupKey: "g-k",
+        companyName: "Klarkladde",
+        boardMembers: ["Kristian Bilstrup"],
+        capped: false,
+        decision: {
+          id: "open-1",
+          state: "waiting",
+          lane: "social-profile",
+          batch: null,
+          reviews: [
+            {
+              version: 1,
+              item: "admin-route",
+              by: "Kristian Bilstrup",
+              at: "2026-12-08T15:04:34Z",
+              outcome: "unchanged",
+              words: "brug min personlige konto",
+              seen: [],
+            },
+          ],
+        },
+      },
+      {
+        groupKey: "g-k",
+        companyName: "Klarkladde",
+        boardMembers: ["Kristian Bilstrup"],
+        capped: false,
+        decision: {
+          id: "closed-partial",
+          state: "decided",
+          lane: "social-profile",
+          batch: null,
+          reviews: [
+            {
+              version: 1,
+              item: "admin-route",
+              by: "Kristian Bilstrup",
+              at: "2026-12-09T10:00:00Z",
+              outcome: "unchanged",
+              words: "option 1",
+              seen: [],
+            },
+          ],
+        },
+      },
+    ]);
+    expect(falseStreaks).toEqual([]);
+
+    expect(
+      summarizeLegacyDecider("Lead, 19 Dec & 21 Dec 2026, exercising narrow lane", [
+        "Kristian Bilstrup",
+      ]),
+    ).toEqual({ label: "Lead", isBoard: false, isAgent: true });
+    expect(
+      summarizeLegacyDecider("Kristian, 7 Dec 2026 in his website session", ["Kristian Bilstrup"]),
+    ).toEqual({ label: "Kristian Bilstrup", isBoard: true, isAgent: false });
+    expect(
+      stripTechnicalIds(
+        "Closed (Gmail 1a297bda21d8ed95, session 81cc8140-19d5-44e7-9c11-1f92bd37729b, ticket #43453535).",
+      ),
+    ).toBe("Closed.");
+  });
+
+  it("preserves historical review items across versions, warns on >8 images or mixed copy+items, and rejects underscore counts", () => {
+    const hist = parseDecisionFile(
+      "decisions/2026-12-22-hist.md",
+      `# Updated items
+\`\`\`json decision
+{
+  "schema": 2,
+  "id": "2026-12-22-hist",
+  "status": "waiting",
+  "presented": 2,
+  "items": [{"key": "new-item", "copy": "queue/new.md", "heading": "Text (v2, Danish)"}],
+  "reviews": [{"version": 1, "item": "old-item", "outcome": "rejected", "by": "Kristian Bilstrup", "at": "2026-12-21T10:00:00Z"}]
+}
+\`\`\`
+Ready?`,
+    );
+    expect(hist.warnings).toEqual([]);
+    expect(hist.reviews).toHaveLength(1);
+    expect(hist.reviews[0]?.item).toBe("old-item");
+
+    const nineImgs = parseDecisionFile(
+      "decisions/2026-12-22-nine.md",
+      `# Too many images
+\`\`\`json decision
+{
+  "schema": 2,
+  "status": "waiting",
+  "copy": {"path": "queue/p.md", "heading": "H"},
+  "images": ["a/1.png", "a/2.png", "a/3.png", "a/4.png", "a/5.png", "a/6.png", "a/7.png", "a/8.png"],
+  "artifact": {"type": "post", "platforms": ["facebook"], "logo": "a/logo.png"}
+}
+\`\`\`
+Check?`,
+    );
+    expect(nineImgs.quickReplyAllowed).toBe(false);
+    expect(nineImgs.warnings.some((w) => w.includes("maximum 8"))).toBe(true);
+
+    const mixed = parseDecisionFile(
+      "decisions/2026-12-22-mixed.md",
+      `# Mixed copy
+\`\`\`json decision
+{
+  "schema": 2,
+  "status": "waiting",
+  "copy": {"path": "queue/a.md", "heading": "H"},
+  "items": [{"key": "i1", "copy": "queue/b.md", "heading": "H"}]
+}
+\`\`\`
+Check?`,
+    );
+    expect(mixed.quickReplyAllowed).toBe(false);
+    expect(mixed.warnings.some((w) => w.includes("Do not combine root copy"))).toBe(true);
+
+    expect(parseVisualFence("bars", "Seats | 1_000")).toBeNull();
+    const email = parseHeaderedCopy(
+      "To: a@b.dk\nBcc: hidden@b.dk\nReply-To: r@b.dk\nAttachments: offer.pdf\nSubject: Hi\n\nBody",
+    );
+    expect(email.headers.map((h) => h.key)).toEqual([
+      "To",
+      "Bcc",
+      "Reply-To",
+      "Attachments",
+      "Subject",
+    ]);
   });
 });

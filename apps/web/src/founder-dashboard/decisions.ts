@@ -33,6 +33,43 @@ export interface CopyRef {
   readonly heading: string;
 }
 
+export type ArtifactPlatform = "facebook" | "linkedin";
+
+export type DecisionArtifact =
+  | {
+      readonly type: "post";
+      readonly platforms: readonly ArtifactPlatform[];
+      readonly publisher?: string | undefined;
+      readonly logo?: string | undefined;
+    }
+  | {
+      readonly type: "page";
+      readonly platform: ArtifactPlatform;
+      readonly publisher?: string | undefined;
+      readonly cover?: string | undefined;
+      readonly logo?: string | undefined;
+    }
+  | {
+      readonly type: "email";
+    }
+  | {
+      readonly type: "web";
+      readonly before?: string | undefined;
+      readonly after: string;
+    };
+
+export type ReviewOutcome = "unchanged" | "edited" | "rejected";
+
+export interface DecisionReview {
+  readonly version: number;
+  readonly item?: string | undefined;
+  readonly outcome: ReviewOutcome;
+  readonly by: string;
+  readonly at: string;
+  readonly words?: string | undefined;
+  readonly seen?: readonly string[] | undefined;
+}
+
 export interface DecisionAsk {
   readonly key: string;
   readonly text: string;
@@ -40,6 +77,7 @@ export interface DecisionAsk {
   readonly answerLine: string | null;
   readonly copy?: CopyRef | undefined;
   readonly images?: readonly string[] | undefined;
+  readonly artifact?: DecisionArtifact | undefined;
 }
 
 export interface DecisionDraftSummary {
@@ -58,6 +96,8 @@ export interface ParsedDecision {
   readonly statusText: string;
   readonly kind: "decision" | "errand" | "calibration";
   readonly legacy: boolean;
+  readonly decidedBy: string | null;
+  readonly decidedAt: string | null;
   readonly asks: readonly DecisionAsk[];
   readonly images: readonly string[];
   readonly copies: readonly CopyRef[];
@@ -67,6 +107,12 @@ export interface ParsedDecision {
   readonly origin: DecisionOrigin | null;
   readonly quick: boolean;
   readonly urgent: boolean;
+  readonly dueBy: string | null;
+  readonly blocks: string | null;
+  readonly ifNoAnswer: string | null;
+  readonly priority: number | null;
+  readonly artifact: DecisionArtifact | null;
+  readonly reviews: readonly DecisionReview[];
   readonly batch: string | null;
   readonly lane: string | null;
   readonly reversibility: "reversible" | "compensatable" | "irreversible" | null;
@@ -237,6 +283,42 @@ const JsonCopySchema = Schema.Struct({
   heading: nonEmpty,
 });
 
+const JsonPlatformSchema = Schema.Literals(["facebook", "linkedin"]);
+
+const JsonArtifactSchema = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("post"),
+    platforms: Schema.Array(JsonPlatformSchema).check(Schema.isNonEmpty()),
+    publisher: optionalText,
+    logo: optionalText,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("page"),
+    platform: JsonPlatformSchema,
+    publisher: optionalText,
+    cover: optionalText,
+    logo: optionalText,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("email"),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("web"),
+    before: optionalText,
+    after: nonEmpty,
+  }),
+]);
+
+const JsonReviewSchema = Schema.Struct({
+  version: Schema.Int.check(Schema.isGreaterThan(0)),
+  item: optionalText,
+  outcome: Schema.Literals(["unchanged", "edited", "rejected"]),
+  by: nonEmpty,
+  at: nonEmpty,
+  words: optionalText,
+  seen: Schema.optional(Schema.Array(nonEmpty)),
+});
+
 const JsonItemSchema = Schema.Struct({
   key: nonEmpty,
   revision: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
@@ -245,6 +327,7 @@ const JsonItemSchema = Schema.Struct({
   heading: optionalText,
   images: Schema.optional(Schema.Array(nonEmpty)),
   choices: Schema.optional(Schema.Array(nonEmpty)),
+  artifact: Schema.optional(JsonArtifactSchema),
 });
 
 const JsonDecisionMetaSchema = Schema.Struct({
@@ -260,6 +343,12 @@ const JsonDecisionMetaSchema = Schema.Struct({
   origin: Schema.optional(JsonOriginSchema),
   quick: Schema.optional(Schema.Boolean),
   urgent: Schema.optional(Schema.Boolean),
+  dueBy: optionalText,
+  blocks: optionalText,
+  ifNoAnswer: optionalText,
+  priority: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
+  artifact: Schema.optional(JsonArtifactSchema),
+  reviews: Schema.optional(Schema.Array(JsonReviewSchema)),
   batch: optionalText,
   lane: optionalText,
   reversibility: Schema.optional(Schema.Literals(["reversible", "compensatable", "irreversible"])),
@@ -674,11 +763,32 @@ function parseV2Decision(
     ["reviewAvailableAt", meta.reviewAvailableAt],
     ["publishAt", meta.publishAt],
     ["validUntil", meta.validUntil],
+    ["dueBy", meta.dueBy],
   ] as const) {
     if (value && !Number.isFinite(parseStrictInstant(value))) {
       warnings.push(`${label} must be a valid ISO timestamp with timezone offset`);
     }
   }
+
+  const collectArtifactImages = (art: DecisionArtifact | undefined): string[] => {
+    if (!art) return [];
+    const rawPaths: string[] = [];
+    if (art.type === "post" && art.logo) rawPaths.push(art.logo);
+    if (art.type === "page") {
+      if (art.cover) rawPaths.push(art.cover);
+      if (art.logo) rawPaths.push(art.logo);
+    }
+    if (art.type === "web") {
+      if (art.before) rawPaths.push(art.before);
+      rawPaths.push(art.after);
+    }
+    const valid: string[] = [];
+    for (const p of rawPaths) {
+      if (safeRepoPath(p)) valid.push(p);
+      else warnings.push(`Unsafe artifact image path rejected: ${p}`);
+    }
+    return valid;
+  };
 
   const h1 = markdownSections(extracted.bodyWithoutBlock, 1)[0];
   const title = h1?.title || id;
@@ -695,15 +805,18 @@ function parseV2Decision(
       else warnings.push(`Unsafe copy path rejected: ${c.path}`);
     }
   }
+  if (meta.copy && meta.items?.length) {
+    warnings.push("Do not combine root copy with items[]; bind copy per item");
+  }
   const itemCopies: CopyRef[] = [];
-  const itemImages: string[] = [];
+  const itemImages: string[] = [...collectArtifactImages(meta.artifact)];
   const asks: DecisionAsk[] = [];
+  const itemKeySet = new Set<string>();
 
   if (meta.items?.length) {
-    const keys = new Set<string>();
     for (const item of meta.items) {
-      if (keys.has(item.key)) warnings.push(`Duplicate item key "${item.key}"`);
-      keys.add(item.key);
+      if (itemKeySet.has(item.key)) warnings.push(`Duplicate item key "${item.key}"`);
+      itemKeySet.add(item.key);
       let copy: CopyRef | undefined;
       if (item.copy && item.heading) {
         if (safeRepoPath(item.copy)) {
@@ -713,7 +826,10 @@ function parseV2Decision(
           warnings.push(`Unsafe item copy path rejected: ${item.copy}`);
         }
       }
-      const imgs = (item.images ?? []).filter(safeRepoPath);
+      const imgs = [
+        ...(item.images ?? []).filter(safeRepoPath),
+        ...collectArtifactImages(item.artifact),
+      ];
       itemImages.push(...imgs);
       asks.push({
         key: item.key,
@@ -721,7 +837,8 @@ function parseV2Decision(
         replies: item.choices ?? meta.choices ?? [],
         answerLine: null,
         copy,
-        images: imgs,
+        images: [...new Set(imgs)],
+        artifact: item.artifact,
       });
     }
   } else {
@@ -731,6 +848,7 @@ function parseV2Decision(
       replies: meta.choices ?? [],
       answerLine: null,
       copy: metaCopies[0],
+      artifact: meta.artifact,
     });
   }
 
@@ -739,9 +857,33 @@ function parseV2Decision(
     if (!ok) warnings.push(`Unsafe image path rejected: ${p}`);
     return ok;
   });
-  const allImages = [
+  const distinctImages = [
     ...new Set([...listedImages, ...itemImages, ...extractMediaPaths(layer0)]),
-  ].slice(0, 8);
+  ];
+  if (distinctImages.length > 8) {
+    warnings.push(
+      `Decision declares ${distinctImages.length} distinct images (maximum 8 for verified quick reply)`,
+    );
+  }
+  const allImages = distinctImages.slice(0, 8);
+  const checkArtifactCopy = (
+    art: DecisionArtifact | undefined,
+    hasCopy: boolean,
+    label: string,
+  ) => {
+    if (!art) return;
+    if ((art.type === "post" || art.type === "email") && !hasCopy) {
+      warnings.push(`${label} (${art.type}) requires bound copy`);
+    } else if (art.type === "page" && !hasCopy && !art.cover) {
+      warnings.push(`${label} (page) requires bound copy or cover`);
+    }
+  };
+  checkArtifactCopy(meta.artifact, metaCopies.length > 0, "artifact");
+  if (meta.items?.length) {
+    for (const ask of asks) {
+      checkArtifactCopy(ask.artifact, Boolean(ask.copy), `items[${ask.key}].artifact`);
+    }
+  }
   const allCopies = [
     ...new Map(
       [...metaCopies, ...itemCopies, ...extractCopyRefs(layer0)].map((c) => [
@@ -752,6 +894,23 @@ function parseV2Decision(
   ];
 
   const version = meta.presented ?? meta.version ?? 1;
+  const maxVersion = Math.max(version, meta.prepared ?? 1, meta.version ?? 1);
+  const validReviews: DecisionReview[] = [];
+  for (const rev of meta.reviews ?? []) {
+    if (rev.version > maxVersion) {
+      warnings.push(`review version ${rev.version} exceeds highest known version ${maxVersion}`);
+      continue;
+    }
+    if (rev.item && itemKeySet.size > 0 && rev.version === version && !itemKeySet.has(rev.item)) {
+      warnings.push(`review references unknown item "${rev.item}"`);
+      continue;
+    }
+    if (!Number.isFinite(parseStrictInstant(rev.at))) {
+      warnings.push(`review.at must be a valid ISO timestamp with timezone offset`);
+      continue;
+    }
+    validReviews.push(rev);
+  }
   const draft: DecisionDraftSummary | null =
     meta.prepared && meta.prepared > version
       ? {
@@ -779,6 +938,8 @@ function parseV2Decision(
     statusText: meta.status,
     kind,
     legacy: false,
+    decidedBy: null,
+    decidedAt: null,
     asks,
     images: allImages,
     copies: allCopies,
@@ -788,6 +949,12 @@ function parseV2Decision(
     origin: meta.origin ?? null,
     quick: Boolean(meta.quick),
     urgent: Boolean(meta.urgent),
+    dueBy: meta.dueBy && Number.isFinite(parseStrictInstant(meta.dueBy)) ? meta.dueBy : null,
+    blocks: meta.blocks ?? null,
+    ifNoAnswer: meta.ifNoAnswer ?? null,
+    priority: meta.priority ?? null,
+    artifact: meta.artifact ?? null,
+    reviews: validReviews,
     batch: meta.batch ?? null,
     lane: meta.lane ?? null,
     reversibility: meta.reversibility ?? null,
@@ -1036,6 +1203,10 @@ function parseLegacyDecision(path: string, id: string, raw: string): ParsedDecis
       ? "waiting"
       : classified.state;
 
+  const decidedByRaw = plain(field("decided by")).trim() || null;
+  const decidedAt =
+    extractExplicitEnglishDate(decidedByRaw) ?? extractExplicitEnglishDate(statusPlain);
+
   return {
     path,
     id,
@@ -1046,6 +1217,8 @@ function parseLegacyDecision(path: string, id: string, raw: string): ParsedDecis
     statusText,
     kind: errand ? "errand" : "decision",
     legacy: true,
+    decidedBy: decidedByRaw,
+    decidedAt,
     asks,
     images,
     copies,
@@ -1055,6 +1228,12 @@ function parseLegacyDecision(path: string, id: string, raw: string): ParsedDecis
     origin: null,
     quick: false,
     urgent: /\burgent\b/i.test(statusPlain) || /\basap\b/i.test(field("falls due")),
+    dueBy: null,
+    blocks: null,
+    ifNoAnswer: null,
+    priority: null,
+    artifact: null,
+    reviews: [],
     batch: null,
     lane: null,
     reversibility: null,
@@ -1094,6 +1273,8 @@ export function parseDecisionFile(path: string, contents: string): ParsedDecisio
       statusText: "unreadable",
       kind: "decision",
       legacy: false,
+      decidedBy: null,
+      decidedAt: null,
       asks: [],
       images: [],
       copies: [],
@@ -1103,6 +1284,12 @@ export function parseDecisionFile(path: string, contents: string): ParsedDecisio
       origin: null,
       quick: false,
       urgent: true,
+      dueBy: null,
+      blocks: null,
+      ifNoAnswer: null,
+      priority: null,
+      artifact: null,
+      reviews: [],
       batch: null,
       lane: null,
       reversibility: null,
@@ -1348,14 +1535,19 @@ export function formatDecisionReply(input: {
   readonly company: string;
   readonly decision: Pick<ParsedDecision, "id" | "title" | "version" | "commit">;
   readonly answer: string;
+  readonly outcome?: ReviewOutcome | undefined;
   readonly reason?: string | undefined;
   readonly suggestNonGoal?: boolean | undefined;
   readonly seen?: readonly SeenReceipt[] | undefined;
+  readonly fallbackNote?: string | undefined;
 }): string {
   const who = input.actor.trim() || "Board";
   const lines = [
     `${who} answered "${input.decision.title}" (${input.company} · ${input.decision.id}, version ${input.decision.version}): ${input.answer.trim()}`,
   ];
+  if (input.outcome) {
+    lines.push(`Outcome: ${input.outcome}`);
+  }
   if (input.reason?.trim()) {
     lines.push(`Reason: ${input.reason.trim()}`);
   }
@@ -1367,6 +1559,9 @@ export function formatDecisionReply(input: {
   }
   for (const item of input.seen ?? []) {
     lines.push(`Seen: ${item.blob ? `${item.label}@${item.blob}` : `${item.label} (unverified)`}`);
+  }
+  if (input.fallbackNote?.trim()) {
+    lines.push(input.fallbackNote.trim());
   }
   lines.push("From: Founder Dashboard");
   return lines.join("\n");
@@ -1503,4 +1698,678 @@ export function parseDecisionsLog(contents: string, limit = 12): DecisionLogEntr
       body: sec.body.trim(),
     };
   });
+}
+
+export function parseRecordedLeadThread(
+  contents: string | null | undefined,
+): DecisionOrigin | null {
+  if (!contents) return null;
+  for (const line of linesOutsideFences(contents)) {
+    const m = /^(?:-\s*)?(?:\*\*)?Lead thread:?(?:\*\*)?\s*`?([^\s`]+)`?/i.exec(line.trim());
+    if (!m?.[1]) continue;
+    const raw = m[1].trim().replace(/[.,;)]+$/, "");
+    if (!raw) continue;
+    const slash = raw.indexOf("/");
+    if (slash > 0 && slash < raw.length - 1) {
+      return { environmentId: raw.slice(0, slash), threadId: raw.slice(slash + 1) };
+    }
+    return { threadId: raw };
+  }
+  return null;
+}
+
+export type VisualBlock =
+  | {
+      readonly kind: "kpi";
+      readonly rows: readonly {
+        readonly label: string;
+        readonly value: string;
+        readonly note: string;
+      }[];
+    }
+  | {
+      readonly kind: "bars";
+      readonly mode: "ratio" | "count";
+      readonly rows: readonly {
+        readonly label: string;
+        readonly value: number;
+        readonly max: number;
+        readonly display: string;
+        readonly unit: string;
+      }[];
+    }
+  | {
+      readonly kind: "timeline";
+      readonly rows: readonly {
+        readonly status: "done" | "now" | "next" | "blocked";
+        readonly date: string;
+        readonly event: string;
+      }[];
+    }
+  | {
+      readonly kind: "compare";
+      readonly headers: readonly string[];
+      readonly rows: readonly (readonly string[])[];
+    };
+
+function splitPipeRow(line: string): string[] {
+  const cells: string[] = [];
+  let cur = "";
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]!;
+    if (ch === "\\" && line[i + 1] === "|") {
+      cur += "|";
+      i++;
+      continue;
+    }
+    if (ch === "|") {
+      cells.push(cur.trim());
+      cur = "";
+      continue;
+    }
+    cur += ch;
+  }
+  cells.push(cur.trim());
+  return cells;
+}
+
+const MAX_VISUAL_ROWS = 12;
+
+/**
+ * Parses safe, declarative pipe-separated `visual <kind>` Markdown blocks (`kpi`, `bars`,
+ * `timeline`, `compare`). Returns null on malformed syntax so the caller renders plain code.
+ */
+export function parseVisualFence(kindRaw: string, body: string): VisualBlock | null {
+  const kind = kindRaw.trim().toLowerCase().split(/\s+/)[0] ?? "";
+  const lines = body
+    .replaceAll("\r\n", "\n")
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (!lines.length || lines.length > MAX_VISUAL_ROWS + (kind === "compare" ? 1 : 0)) {
+    return null;
+  }
+
+  if (kind === "kpi") {
+    if (lines.length > MAX_VISUAL_ROWS) return null;
+    const rows: { label: string; value: string; note: string }[] = [];
+    for (const line of lines) {
+      const cells = splitPipeRow(line);
+      if (cells.length < 2 || cells.length > 3 || !cells[0] || !cells[1]) return null;
+      rows.push({ label: cells[0], value: cells[1], note: cells[2] ?? "" });
+    }
+    return { kind: "kpi", rows };
+  }
+
+  if (kind === "bars") {
+    if (lines.length > MAX_VISUAL_ROWS) return null;
+    const parsed: {
+      label: string;
+      value: number;
+      max: number | null;
+      unit: string;
+      display: string;
+    }[] = [];
+    for (const line of lines) {
+      const cells = splitPipeRow(line);
+      if (cells.length < 2 || cells.length > 4 || !cells[0]) return null;
+      if (
+        cells.length >= 3 &&
+        /^\d+(?:\.\d+)?$/.test(cells[1]!) &&
+        /^\d+(?:\.\d+)?$/.test(cells[2]!)
+      ) {
+        const value = Number(cells[1]);
+        const max = Number(cells[2]);
+        if (
+          !Number.isFinite(value) ||
+          !Number.isFinite(max) ||
+          max <= 0 ||
+          value < 0 ||
+          value > max
+        ) {
+          return null;
+        }
+        const unit = cells[3] ?? "";
+        parsed.push({
+          label: cells[0],
+          value,
+          max,
+          unit,
+          display: unit ? `${cells[1]}/${cells[2]} ${unit}` : `${cells[1]}/${cells[2]}`,
+        });
+      } else {
+        const ratio = /^(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)(?:\s+(.+))?$/.exec(cells[1]!);
+        if (ratio) {
+          const value = Number(ratio[1]);
+          const max = Number(ratio[2]);
+          if (
+            !Number.isFinite(value) ||
+            !Number.isFinite(max) ||
+            max <= 0 ||
+            value < 0 ||
+            value > max
+          ) {
+            return null;
+          }
+          const unit = cells[2] ?? ratio[3] ?? "";
+          parsed.push({
+            label: cells[0],
+            value,
+            max,
+            unit,
+            display: unit ? `${ratio[1]}/${ratio[2]} ${unit}` : `${ratio[1]}/${ratio[2]}`,
+          });
+        } else {
+          // Reject bare percentages ("82%") and non-plain numbers ("1_000", "1e3")
+          if (/%/.test(cells[1]!) || !/^\d+(?:\.\d+)?$/.test(cells[1]!)) return null;
+          const count = Number(cells[1]);
+          if (!Number.isFinite(count) || count < 0) return null;
+          const unit = cells[2] ?? "";
+          parsed.push({
+            label: cells[0],
+            value: count,
+            max: null,
+            unit,
+            display: unit ? `${cells[1]} ${unit}` : cells[1]!,
+          });
+        }
+      }
+    }
+    const allRatio = parsed.every((r) => r.max !== null);
+    const allCount = parsed.every((r) => r.max === null);
+    if (!allRatio && !allCount) return null;
+    const maxCount = Math.max(1, ...parsed.map((r) => r.value));
+    return {
+      kind: "bars",
+      mode: allRatio ? "ratio" : "count",
+      rows: parsed.map((r) => ({
+        label: r.label,
+        value: r.value,
+        max: r.max ?? maxCount,
+        display: r.display,
+        unit: r.unit,
+      })),
+    };
+  }
+
+  if (kind === "timeline") {
+    if (lines.length > MAX_VISUAL_ROWS) return null;
+    const valid = new Set(["done", "now", "next", "blocked"]);
+    const rows: { status: "done" | "now" | "next" | "blocked"; date: string; event: string }[] = [];
+    for (const line of lines) {
+      const cells = splitPipeRow(line);
+      if (cells.length !== 3 || !cells[2]) return null;
+      const st = cells[0]!.toLowerCase();
+      if (!valid.has(st)) return null;
+      rows.push({
+        status: st as "done" | "now" | "next" | "blocked",
+        date: cells[1]!,
+        event: cells[2],
+      });
+    }
+    return { kind: "timeline", rows };
+  }
+
+  if (kind === "compare") {
+    if (lines.length < 2) return null;
+    const headers = splitPipeRow(lines[0]!);
+    if (headers.length < 2 || headers.length > 4) return null;
+    const rows: string[][] = [];
+    for (let i = 1; i < lines.length; i++) {
+      const cells = splitPipeRow(lines[i]!);
+      if (cells.length !== headers.length) return null;
+      rows.push(cells);
+    }
+    if (rows.length > MAX_VISUAL_ROWS) return null;
+    return { kind: "compare", headers, rows };
+  }
+
+  return null;
+}
+
+const MONTH_INDEX: Readonly<Record<string, number>> = {
+  jan: 0,
+  feb: 1,
+  mar: 2,
+  apr: 3,
+  may: 4,
+  jun: 5,
+  jul: 6,
+  aug: 7,
+  sep: 8,
+  oct: 9,
+  nov: 10,
+  dec: 11,
+};
+
+function extractExplicitEnglishDate(text: string | null | undefined): string | null {
+  if (!text) return null;
+  const matches = [
+    ...text.matchAll(
+      /\b(\d{1,2})\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+(\d{4})\b/gi,
+    ),
+  ];
+  const last = matches.at(-1);
+  if (!last) return null;
+  const day = Number(last[1]);
+  const month = MONTH_INDEX[last[2]!.slice(0, 3).toLowerCase()];
+  const year = Number(last[3]);
+  if (month === undefined || day < 1 || day > 31) return null;
+  return `${String(year).padStart(4, "0")}-${String(month + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}T12:00:00Z`;
+}
+
+/**
+ * Classifies a legacy `- **Decided by:**` line truthfully against known board members without
+ * guessing missing names. Returns who decided and whether it was a board member or an agent/lead.
+ */
+export function summarizeLegacyDecider(
+  decidedBy: string | null | undefined,
+  boardMembers: readonly string[],
+): { readonly label: string | null; readonly isBoard: boolean; readonly isAgent: boolean } {
+  const raw = decidedBy?.trim() ?? "";
+  if (!raw) return { label: null, isBoard: false, isAgent: false };
+  if (/^(?:lead|agent|implemented by lead|system|bot)\b/i.test(raw)) {
+    // oxlint-disable-next-line t3code/no-untranslated-copy -- canonical role token from repo records
+    return { label: "Lead", isBoard: false, isAgent: true };
+  }
+  const head = raw.split(/[,(—–]/)[0]?.trim() ?? raw;
+  for (const member of boardMembers) {
+    const mLower = member.toLowerCase();
+    const first = mLower.split(/\s+/)[0] ?? "";
+    const headLower = head.toLowerCase();
+    if (headLower === mLower || (first.length >= 3 && headLower.startsWith(first))) {
+      return { label: member, isBoard: true, isAgent: false };
+    }
+  }
+  if (/^(?:board|founder)\b/i.test(head)) {
+    return { label: head, isBoard: true, isAgent: false };
+  }
+  return { label: head.slice(0, 40) || null, isBoard: false, isAgent: false };
+}
+
+/**
+ * Removes raw session UUIDs, Gmail hex IDs, and parenthetical code references from short
+ * card summaries while preserving human-readable outcome sentences (full text stays in Inspect).
+ */
+export function stripTechnicalIds(text: string): string {
+  return text
+    .replace(/\bsession\s+[0-9a-f-]{8,}\b/gi, "")
+    .replace(/\bGmail\s+[0-9a-f]{12,}\b/gi, "")
+    .replace(/\b(?:ticket\s+)?#\d{5,}\b/gi, "")
+    .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, "")
+    .replace(/\b[0-9a-f]{7,40}\b/g, "")
+    .replace(/\(\s*[,;·\s]*\)/g, "")
+    .replace(/\(\s*[,;·]+\s*/g, "(")
+    .replace(/\s+([,.;:])/g, "$1")
+    .replace(/([,;:])\s*\)/g, ")")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+/**
+ * Strips inline Markdown syntax (`code`, **bold**, *italic*, [label](url)) for clean
+ * plain-text display in UI headings, queue items, and snippets. Never mutates source bytes.
+ */
+export function plainDisplayText(text: string): string {
+  return text
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/__([^_]+)__/g, "$1")
+    .replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,;:!?]|$)/g, "$1$2")
+    .replace(/(^|[\s(])_([^_\n]+)_(?=[\s).,;:!?]|$)/g, "$1$2")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * Reflows soft 80-column Markdown line wraps inside paragraphs into clean continuous
+ * sentences while preserving blank lines, bullet lists, numbered lists, header lines,
+ * and deliberate short line breaks (e.g., email salutations and sign-offs).
+ * Never mutates the original hashed bytes used for Git blob receipts.
+ */
+export function reflowCopyText(text: string): string {
+  const normalized = text
+    .replace(/^\uFEFF/, "")
+    .replaceAll("\r\n", "\n")
+    .trim();
+  if (!normalized) return "";
+  const blocks = normalized.split(/\n{2,}/);
+  return blocks
+    .map((block) => {
+      const lines = block.split("\n");
+      if (lines.length <= 1) return block.trim();
+      const out: string[] = [];
+      let cur = "";
+      let prevRawLine = "";
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        const isStructured =
+          /^[-*•]\s+/.test(line) ||
+          /^\d+[.)]\s+/.test(line) ||
+          /^[A-ZÆØÅ][A-Za-zÆØÅæøå0-9 -]{1,20}:\s+\S/.test(line) ||
+          /^#{1,4}\s+/.test(line);
+        const isIntentionalShortBreak =
+          prevRawLine.length > 0 &&
+          prevRawLine.length <= 32 &&
+          !/[.!?]$/.test(prevRawLine) &&
+          /^[A-ZÆØÅ]/.test(line);
+        if (!cur) {
+          cur = line;
+        } else if (isStructured || isIntentionalShortBreak) {
+          out.push(cur);
+          cur = line;
+        } else {
+          cur += " " + line;
+        }
+        prevRawLine = line;
+      }
+      if (cur) out.push(cur);
+      return out.join("\n");
+    })
+    .join("\n\n");
+}
+
+export interface HeaderedCopy {
+  readonly headers: readonly { readonly key: string; readonly value: string }[];
+  readonly body: string;
+}
+
+const KNOWN_COPY_HEADERS = new Set([
+  "from",
+  "to",
+  "cc",
+  "bcc",
+  "subject",
+  "reply-to",
+  "attachments",
+  "name",
+  "navn",
+  "tagline",
+  "slogan",
+  "website",
+  "hjemmeside",
+  "category",
+  "kategori",
+  "industry",
+  "branche",
+  "organization type",
+  "organisationstype",
+]);
+
+/**
+ * Parses leading `Key: value` lines before the first blank line inside a hashed copy section
+ * (for email and page-setup previews where every approved word lives in the hashed copy).
+ */
+export function parseHeaderedCopy(text: string): HeaderedCopy {
+  const normalized = text
+    .replace(/^\uFEFF/, "")
+    .replaceAll("\r\n", "\n")
+    .trim();
+  const lines = normalized.split("\n");
+  const headers: { key: string; value: string }[] = [];
+  let idx = 0;
+  while (idx < lines.length) {
+    const line = lines[idx]!.trim();
+    if (!line) {
+      idx++;
+      break;
+    }
+    const m = /^([A-Za-zÆØÅæøå -]{2,24}):\s*(.+)$/.exec(line);
+    if (!m || !KNOWN_COPY_HEADERS.has(m[1]!.trim().toLowerCase())) {
+      if (headers.length === 0) return { headers: [], body: normalized };
+      break;
+    }
+    headers.push({ key: m[1]!.trim(), value: m[2]!.trim() });
+    idx++;
+  }
+  const rest = lines.slice(idx).join("\n").trim();
+  return { headers, body: rest };
+}
+
+/**
+ * First-match-wins truthful artifact detection for legacy decisions without an explicit
+ * `artifact` field in JSON. Returns null when uncertain so we never invent a platform.
+ */
+export function detectLegacyArtifact(
+  decision: Pick<ParsedDecision, "artifact" | "title" | "copies" | "images" | "raw">,
+  companyName: string,
+  copyTexts: readonly string[],
+): DecisionArtifact | null {
+  if (decision.artifact) return decision.artifact;
+
+  const titleAndRaw = `${decision.title}\n${decision.copies.map((c) => c.path).join("\n")}`;
+  const isSocialQueue = decision.copies.some((c) => /social-media\/queue\//i.test(c.path));
+  const hasCoverImg = decision.images.some((p) => /cover|banner|\/li-[a-z]|\/fb-[a-z]/i.test(p));
+  const mentionsFb = /\bfacebook\b/i.test(titleAndRaw);
+  const mentionsLi = /\blinkedin\b/i.test(titleAndRaw);
+
+  if (hasCoverImg || /page-setup|page-profile|page-covers/i.test(titleAndRaw)) {
+    return {
+      type: "page",
+      platform: mentionsLi && !mentionsFb ? "linkedin" : "facebook",
+      publisher: companyName,
+      cover: decision.images.find((p) => /cover|\/li-|\/fb-/i.test(p)),
+      logo: decision.images.find((p) => /logo/i.test(p)),
+    };
+  }
+
+  if (isSocialQueue && copyTexts.length > 0) {
+    const platforms: ArtifactPlatform[] = [];
+    if (mentionsFb || /\bfacebook\b/i.test(decision.raw)) platforms.push("facebook");
+    if (mentionsLi || /\blinkedin\b/i.test(decision.raw)) platforms.push("linkedin");
+    if (platforms.length > 0) {
+      return { type: "post", platforms, publisher: companyName };
+    }
+  }
+
+  for (const text of copyTexts) {
+    const parsed = parseHeaderedCopy(text);
+    const keys = new Set(parsed.headers.map((h) => h.key.toLowerCase()));
+    if (keys.has("to") && keys.has("subject")) {
+      return { type: "email" };
+    }
+  }
+
+  return null;
+}
+
+export interface ThreeHorizonPlan {
+  readonly isThreeHorizon: boolean;
+  readonly updated: string | null;
+  readonly intro: string;
+  readonly pulse: string | null;
+  readonly bottlenecks: string | null;
+  readonly direction: string | null;
+  readonly twoMonth: string | null;
+  readonly twoWeek: string | null;
+  readonly extras: readonly { readonly title: string; readonly body: string }[];
+}
+
+/**
+ * Extracts the standardized founder-facing 3-horizon plan sections (`Pulse`, `Bottlenecks`,
+ * `Overall Direction`, `2-Month Plan`, `2-Week Plan`) from `lead/PLAN.md`.
+ */
+export function parseThreeHorizonPlan(contents: string | null | undefined): ThreeHorizonPlan {
+  if (!contents?.trim()) {
+    return {
+      isThreeHorizon: false,
+      updated: null,
+      intro: "",
+      pulse: null,
+      bottlenecks: null,
+      direction: null,
+      twoMonth: null,
+      twoWeek: null,
+      extras: [],
+    };
+  }
+  const normalized = contents.replace(/^\uFEFF/, "").replaceAll("\r\n", "\n");
+  const beforeH2 = textBeforeHeading(normalized, 2)
+    .replace(/^# [^\n]+\n?/, "")
+    .trim();
+  const updatedMatch = /^Updated\s+(.+)$/im.exec(beforeH2);
+  const updated = updatedMatch?.[1]?.trim() ?? null;
+  const intro = updatedMatch ? beforeH2.replace(updatedMatch[0], "").trim() : beforeH2;
+
+  const sections = markdownSections(normalized, 2);
+  let pulse: string | null = null;
+  let bottlenecks: string | null = null;
+  let direction: string | null = null;
+  let twoMonth: string | null = null;
+  let twoWeek: string | null = null;
+  const extras: { title: string; body: string }[] = [];
+
+  for (const sec of sections) {
+    const key = sec.title.trim().toLowerCase();
+    const body = sec.body.trim();
+    if (!body) continue;
+    if (key === "pulse" || key === "where we stand") {
+      pulse = body;
+    } else if (key === "bottlenecks" || key === "active bottlenecks") {
+      bottlenecks = body;
+    } else if (/^overall direction$|^north star$|^direction$/i.test(key)) {
+      direction = body;
+    } else if (/^2-?month\b|^two-?month\b/i.test(key)) {
+      twoMonth = body;
+    } else if (/^2-?week\b|^two-?week\b/i.test(key)) {
+      twoWeek = body;
+    } else {
+      extras.push({ title: sec.title, body });
+    }
+  }
+
+  const isThreeHorizon = Boolean(direction || twoMonth || twoWeek);
+  return {
+    isThreeHorizon,
+    updated,
+    intro,
+    pulse,
+    bottlenecks,
+    direction,
+    twoMonth,
+    twoWeek,
+    extras,
+  };
+}
+
+export interface LaneStreak {
+  readonly groupKey: string;
+  readonly companyName: string;
+  readonly lane: string;
+  readonly reviewer: string;
+  readonly consecutiveUnchanged: number;
+  readonly totalReviews: number;
+  readonly atLeast: boolean;
+  readonly latestOutcome: ReviewOutcome;
+  readonly latestAt: string;
+}
+
+/**
+ * Computes truthful consecutive unchanged-approval streaks per `(company, lane, board reviewer)`
+ * from explicit version-bound `reviews[]` events. Batches count once, edits/rejections reset
+ * the streak, and lead/agent closures never count as founder approvals.
+ */
+export function computeLaneStreaks(
+  entries: readonly {
+    readonly groupKey: string;
+    readonly companyName: string;
+    readonly decision: Pick<ParsedDecision, "id" | "lane" | "batch" | "reviews"> & {
+      readonly state?: DecisionState | undefined;
+    };
+    readonly boardMembers: readonly string[];
+    readonly capped: boolean;
+  }[],
+): LaneStreak[] {
+  interface Event {
+    readonly groupKey: string;
+    readonly companyName: string;
+    readonly lane: string;
+    readonly reviewer: string;
+    readonly outcome: ReviewOutcome;
+    readonly atMs: number;
+    readonly at: string;
+    readonly unitKey: string;
+    readonly capped: boolean;
+  }
+
+  const byKey = new Map<string, Event[]>();
+  for (const entry of entries) {
+    const lane = entry.decision.lane;
+    if (!lane || !entry.decision.reviews.length) continue;
+    // Never count still-open decisions toward an autonomous delegation streak.
+    if (entry.decision.state !== undefined && isOpenDecision(entry.decision.state)) continue;
+    const allowedBoard = new Set(entry.boardMembers.map((m) => m.toLowerCase()));
+    for (const rev of entry.decision.reviews) {
+      // Partial sub-item answers (e.g. choosing an admin route on a setup file) never count as whole-lane approvals.
+      if (rev.item && !entry.decision.batch) continue;
+      if (allowedBoard.size > 0 && !allowedBoard.has(rev.by.toLowerCase())) continue;
+      const atMs = parseStrictInstant(rev.at);
+      if (!Number.isFinite(atMs)) continue;
+      const bucketKey = JSON.stringify([entry.groupKey, lane, rev.by.toLowerCase()]);
+      const unitKey = entry.decision.batch
+        ? `batch:${entry.decision.batch}`
+        : `dec:${entry.decision.id}:v${rev.version}:${rev.item ?? "main"}`;
+      const ev: Event = {
+        groupKey: entry.groupKey,
+        companyName: entry.companyName,
+        lane,
+        reviewer: rev.by,
+        outcome: rev.outcome,
+        atMs,
+        at: rev.at,
+        unitKey,
+        capped: entry.capped,
+      };
+      const list = byKey.get(bucketKey);
+      if (list) list.push(ev);
+      else byKey.set(bucketKey, [ev]);
+    }
+  }
+
+  const out: LaneStreak[] = [];
+  for (const rawEvents of byKey.values()) {
+    // Deduplicate batches / same decision unit: any non-unchanged outcome inside a batch wins.
+    const byUnit = new Map<string, Event>();
+    for (const ev of rawEvents) {
+      const existing = byUnit.get(ev.unitKey);
+      if (!existing) {
+        byUnit.set(ev.unitKey, ev);
+      } else {
+        const rank = (o: ReviewOutcome) => (o === "rejected" ? 2 : o === "edited" ? 1 : 0);
+        if (
+          rank(ev.outcome) > rank(existing.outcome) ||
+          (rank(ev.outcome) === rank(existing.outcome) && ev.atMs > existing.atMs)
+        ) {
+          byUnit.set(ev.unitKey, ev);
+        }
+      }
+    }
+    const ordered = [...byUnit.values()].sort((a, b) => b.atMs - a.atMs);
+    if (!ordered.length) continue;
+    let streak = 0;
+    for (const ev of ordered) {
+      if (ev.outcome === "unchanged") streak++;
+      else break;
+    }
+    const newest = ordered[0]!;
+    out.push({
+      groupKey: newest.groupKey,
+      companyName: newest.companyName,
+      lane: newest.lane,
+      reviewer: newest.reviewer,
+      consecutiveUnchanged: streak,
+      totalReviews: ordered.length,
+      atLeast: streak === ordered.length && ordered.some((e) => e.capped),
+      latestOutcome: newest.outcome,
+      latestAt: newest.at,
+    });
+  }
+
+  return out.sort(
+    (a, b) =>
+      b.consecutiveUnchanged - a.consecutiveUnchanged ||
+      a.companyName.localeCompare(b.companyName) ||
+      a.lane.localeCompare(b.lane),
+  );
 }

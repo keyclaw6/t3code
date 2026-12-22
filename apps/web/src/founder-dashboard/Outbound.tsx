@@ -20,7 +20,7 @@ import { OPERATIONS, OUTBOUND } from "./workspace";
 
 type Entry = { row: Outbound; space: Workspace; thread: Thread | undefined };
 
-function BreakIn({ row, space, thread }: Entry) {
+function StopOrCorrect({ row, space, thread }: Entry) {
   const gt = useGT();
   const stopChoices = row.lane
     ? [gt`Pause this lane until I confirm.`, gt`Keep this item, stop follow-ups on this lane.`]
@@ -30,7 +30,7 @@ function BreakIn({ row, space, thread }: Entry) {
     <SheetPopup>
       <SheetHeader>
         <SheetTitle>
-          <T>Break In</T>
+          <T>Stop or correct</T>
         </SheetTitle>
       </SheetHeader>
       <div className="space-y-5 overflow-y-auto p-5 text-sm wrap-anywhere">
@@ -55,7 +55,7 @@ function BreakIn({ row, space, thread }: Entry) {
             </p>
             <ThreadReply
               thread={thread}
-              context={`Break In · ${row.ref}${row.lane ? ` (lane: ${row.lane})` : ""}`}
+              context={`Stop or correct · ${row.ref}${row.lane ? ` (lane: ${row.lane})` : ""}`}
               choices={stopChoices}
             />
           </>
@@ -114,15 +114,33 @@ function RecordCard({ row, space, thread }: Entry) {
       {(before || after) && (
         <div className="grid gap-2 sm:grid-cols-2">
           {before && (
-            <Visual project={space.project} path={before} label={gt`Before`} caption={gt`Before`} />
+            <Visual
+              project={space.project}
+              path={before}
+              label={gt`Before`}
+              caption={gt`Before`}
+              natural
+            />
           )}
           {after && (
-            <Visual project={space.project} path={after} label={gt`After`} caption={gt`After`} />
+            <Visual
+              project={space.project}
+              path={after}
+              label={gt`After`}
+              caption={gt`After`}
+              natural
+            />
           )}
         </div>
       )}
       {images(row).map((path) => (
-        <Visual key={path} path={path} label={row.title ?? row.ref} project={space.project} />
+        <Visual
+          key={path}
+          path={path}
+          label={row.title ?? row.ref}
+          project={space.project}
+          natural
+        />
       ))}
       <div className="flex items-start justify-between gap-2">
         <details className={muted}>
@@ -147,11 +165,11 @@ function RecordCard({ row, space, thread }: Entry) {
         </details>
         <Button variant="outline" size="sm" onClick={() => setOpen(true)}>
           <HandIcon />
-          <T>Break In</T>
+          <T>Stop or correct</T>
         </Button>
       </div>
       <Sheet open={open} onOpenChange={setOpen}>
-        {open && <BreakIn row={row} space={space} thread={thread} />}
+        {open && <StopOrCorrect row={row} space={space} thread={thread} />}
       </Sheet>
     </article>
   );
@@ -184,9 +202,14 @@ export function OutboundFeed({
     .toSorted((a, b) => Date.parse(b.row.at) - Date.parse(a.row.at));
   return (
     <section className="space-y-4">
-      <h2 className="text-xl font-semibold tracking-tight">
-        <T>Everything leaving the company</T>
-      </h2>
+      <div className="space-y-0.5">
+        <h2 className="text-lg font-semibold tracking-tight">
+          <T>Recorded activity</T>
+        </h2>
+        <p className={muted}>
+          <T>Recorded outbound sends and verified operations logged by agents.</T>
+        </p>
+      </div>
       <div className="flex flex-wrap items-center gap-1">
         {Object.entries(filters).map(([id, label]) => (
           <Button
@@ -214,7 +237,7 @@ export function OutboundFeed({
       </div>
       {!rows.length && (
         <p className={muted}>
-          <T>No recent outbound activity recorded.</T>
+          <T>No recorded outbound activity yet.</T>
         </p>
       )}
       {spaces.some(({ files }) => files && files.shown < files.total) && (

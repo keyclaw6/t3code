@@ -14,7 +14,6 @@ import { vcsEnvironment } from "~/state/vcs";
 import {
   extractCopySection,
   gitTextBlobId,
-  isOpenDecision,
   parseCompanyStateInactive,
   parseDecisionFile,
   parseDecisionsLog,
@@ -45,6 +44,7 @@ export const OUTBOUND = "board/outbound.jsonl";
 export const OPERATIONS = "state/operations";
 const AUTHORITY = "AUTHORITY.md";
 const PLAN = "lead/PLAN.md";
+const LEAD_AGENTS = "lead/lead-AGENTS.md";
 const NON_GOALS = "lead/NON-GOALS.md";
 const MISSIONS = "lead/missions";
 const GO_TO_MARKET = "lead/go-to-market.md";
@@ -64,6 +64,7 @@ export interface ResolvedCopySection {
 export interface Files {
   readonly authority: string | null | undefined;
   readonly plan: string | null | undefined;
+  readonly leadAgents: string | null | undefined;
   readonly vision: string | null | undefined;
   readonly goToMarket: string | null | undefined;
   readonly nonGoals: readonly NonGoalEntry[] | null | undefined;
@@ -89,6 +90,7 @@ type CachedOperation = { readonly row: Outbound } | { readonly error: true };
 interface BaseSnapshot {
   readonly authority: string | null | undefined;
   readonly plan: string | null | undefined;
+  readonly leadAgents: string | null | undefined;
   readonly vision: string | null | undefined;
   readonly goToMarket: string | null | undefined;
   readonly nonGoals: readonly NonGoalEntry[] | null | undefined;
@@ -191,6 +193,7 @@ async function loadBase(project: Project, signal: AbortSignal): Promise<BaseSnap
   const [
     authority,
     plan,
+    leadAgents,
     vision,
     goToMarket,
     nonGoals,
@@ -201,6 +204,7 @@ async function loadBase(project: Project, signal: AbortSignal): Promise<BaseSnap
   ] = await Promise.all([
     file(AUTHORITY, (s) => s),
     file(PLAN, (s) => s),
+    file(LEAD_AGENTS, (s) => s),
     file(VISION, (s) => s),
     file(GO_TO_MARKET, (s) => s),
     file(NON_GOALS, parseNonGoals),
@@ -305,10 +309,9 @@ async function loadBase(project: Project, signal: AbortSignal): Promise<BaseSnap
     );
   }
 
-  // Resolve referenced copy files for open decisions once per unique file path.
+  // Resolve referenced copy files once per unique file path for both open and catalog decisions.
   const copyByFile = new Map<string, Set<string>>();
   for (const decision of decisions) {
-    if (!isOpenDecision(decision.state)) continue;
     for (const ref of decision.copies) {
       let set = copyByFile.get(ref.path);
       if (!set) {
@@ -346,6 +349,7 @@ async function loadBase(project: Project, signal: AbortSignal): Promise<BaseSnap
   return {
     authority,
     plan,
+    leadAgents,
     vision,
     goToMarket,
     nonGoals,
@@ -420,6 +424,7 @@ function assembleFiles(
   return {
     authority: base.authority,
     plan: base.plan,
+    leadAgents: base.leadAgents,
     vision: base.vision,
     goToMarket: base.goToMarket,
     nonGoals: base.nonGoals,

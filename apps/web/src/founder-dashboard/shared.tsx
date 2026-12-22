@@ -10,7 +10,6 @@ import { T, useGT } from "gt-react";
 import { ArrowUpRightIcon, GitCommitHorizontalIcon, SendIcon } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { useAssetUrlState } from "~/assets/assetUrls";
-import ChatMarkdown from "~/components/ChatMarkdown";
 import { ExpandedImageDialog } from "~/components/chat/ExpandedImageDialog";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
@@ -31,48 +30,48 @@ import { buildThreadRouteParams } from "~/threadRoutes";
 import { gitBlobId } from "./decisions";
 import type { Project } from "./scope";
 
+export { FounderMarkdown } from "./FounderMarkdown";
+
 export type Thread = EnvironmentThreadShell;
 export const card = "min-w-0 space-y-3 rounded-xl border border-border bg-card p-4 wrap-anywhere";
 export const muted = "text-xs leading-relaxed text-muted-foreground";
 
-export function FounderMarkdown({
-  text,
-  cwd,
-  environmentId,
-  className,
-}: {
-  text: string;
-  cwd: string | undefined;
-  environmentId: EnvironmentId;
-  className?: string | undefined;
-}) {
-  return (
-    <ChatMarkdown
-      text={text}
-      cwd={cwd}
-      environmentId={environmentId}
-      lineBreaks
-      parseRawHtml={false}
-      className={className ? `text-sm leading-relaxed ${className}` : "text-sm leading-relaxed"}
-    />
-  );
+export function useOpenThread() {
+  const navigate = useNavigate();
+  return (thread: Thread) => {
+    const ref = scopeThreadRef(thread.environmentId, thread.id);
+    void navigate({
+      to: "/$environmentId/$threadId",
+      params: buildThreadRouteParams(resolveThreadOpenRoute(ref, thread, false)),
+    });
+  };
 }
 
-export function OpenThread({ thread, title }: { thread: Thread; title?: string }) {
-  const navigate = useNavigate();
+export function OpenThread({
+  thread,
+  title,
+  inline = false,
+}: {
+  thread: Thread;
+  title?: string;
+  inline?: boolean | undefined;
+}) {
+  const openThread = useOpenThread();
   const gt = useGT();
+  if (inline) {
+    return (
+      <button
+        type="button"
+        onClick={() => openThread(thread)}
+        className="inline-flex max-w-full items-center gap-1 font-medium text-foreground underline decoration-border underline-offset-2 hover:decoration-foreground"
+      >
+        <span className="truncate">{title ?? thread.title}</span>
+        <ArrowUpRightIcon className="size-3 shrink-0 text-muted-foreground" />
+      </button>
+    );
+  }
   return (
-    <Button
-      size="sm"
-      variant="ghost"
-      onClick={() => {
-        const ref = scopeThreadRef(thread.environmentId, thread.id);
-        void navigate({
-          to: "/$environmentId/$threadId",
-          params: buildThreadRouteParams(resolveThreadOpenRoute(ref, thread, false)),
-        });
-      }}
-    >
+    <Button size="sm" variant="ghost" onClick={() => openThread(thread)}>
       <span className="max-w-60 truncate">{title ?? gt`Open thread`}</span>
       <ArrowUpRightIcon />
     </Button>
@@ -89,6 +88,7 @@ export function SpeechTextarea({
   placeholder,
   disabled,
   rows = 2,
+  textareaRef: externalRef,
 }: {
   environmentId: EnvironmentId;
   projectId?: ProjectId | null | undefined;
@@ -99,8 +99,10 @@ export function SpeechTextarea({
   placeholder: string;
   disabled?: boolean | undefined;
   rows?: number | undefined;
+  textareaRef?: React.RefObject<HTMLTextAreaElement | null> | undefined;
 }) {
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const internalRef = useRef<HTMLTextAreaElement | null>(null);
+  const textareaRef = externalRef ?? internalRef;
   const speech = useTextFieldSpeech({
     environmentId,
     projectId,
@@ -116,15 +118,18 @@ export function SpeechTextarea({
       <div className="flex items-start gap-2">
         <div className="min-w-0 flex-1">
           <TextFieldDictationCover speech={speech}>
-            <Textarea
-              ref={textareaRef}
-              aria-label={label}
-              rows={rows}
-              placeholder={placeholder}
-              value={value}
-              onChange={(e) => onChange(e.target.value)}
-              disabled={disabled}
-            />
+            <div className="rounded-lg border border-muted-foreground/65 bg-background/90 transition-colors focus-within:border-foreground focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring/30">
+              <Textarea
+                ref={textareaRef}
+                aria-label={label}
+                rows={rows}
+                unstyled
+                placeholder={placeholder}
+                value={value}
+                onChange={(e) => onChange(e.target.value)}
+                disabled={disabled}
+              />
+            </div>
           </TextFieldDictationCover>
         </div>
         <TextFieldSpeechControls speech={speech} disabled={Boolean(disabled)} />
@@ -137,15 +142,17 @@ export function ThreadReply({
   thread,
   context,
   choices,
+  initialText,
 }: {
   thread: Thread;
   context?: string;
   choices?: readonly string[] | undefined;
+  initialText?: string | undefined;
 }) {
   const gt = useGT();
   const canSend = useEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope);
   const send = useOrchestrationCommand(threadEnvironment.startTurn);
-  const [text, setText] = useState("");
+  const [text, setText] = useState(initialText ?? "");
   const [status, setStatus] = useState<"idle" | "sending" | "sent" | "failed">("idle");
   const disabled = !canSend || status === "sending";
   async function submit(message: string) {
@@ -170,7 +177,7 @@ export function ThreadReply({
     if (result._tag === "Success") setText("");
     setStatus(result._tag === "Success" ? "sent" : "failed");
   }
-  const action = !context ? gt`Queue reply` : choices ? gt`Send reply` : gt`Send steering note`;
+  const action = !context ? gt`Queue reply` : choices ? gt`Send reply` : gt`Send`;
   return (
     <div className="space-y-2">
       {!context && (
@@ -201,7 +208,7 @@ export function ThreadReply({
         projectId={thread.projectId}
         ownerKey={`founder-reply:${thread.environmentId}:${thread.id}:${context ?? "note"}`}
         label={action}
-        placeholder={choices ? gt`Or write a custom reply…` : gt`What should change?`}
+        placeholder={choices ? gt`Or write a custom reply…` : gt`Write a note…`}
         value={text}
         onChange={(next) => {
           setText(next);
@@ -251,12 +258,18 @@ export function Visual({
   path,
   label,
   caption,
+  natural = false,
+  compact = false,
+  frameless = false,
   onDigest,
 }: {
   project: Project;
   path: string;
   label: string;
   caption?: string | undefined;
+  natural?: boolean | undefined;
+  compact?: boolean | undefined;
+  frameless?: boolean | undefined;
   onDigest?: ((path: string, blob: string | null) => void) | undefined;
 }) {
   const gt = useGT();
@@ -317,9 +330,51 @@ export function Visual({
 
   const activeFetch = fetched && rawUrl && fetched.forUrl === rawUrl ? fetched : null;
   const displayUrl = activeFetch?.objectUrl ?? rawUrl;
+
+  if (compact) {
+    return (
+      <>
+        {displayUrl && failed !== displayUrl ? (
+          <button
+            type="button"
+            onClick={() => setOpen(true)}
+            aria-label={gt`Zoom image`}
+            className="block size-full cursor-zoom-in overflow-hidden"
+          >
+            <img
+              src={displayUrl}
+              alt={caption ?? label}
+              loading="lazy"
+              referrerPolicy="no-referrer"
+              className="size-full object-cover"
+              onError={() => setFailed(displayUrl)}
+            />
+          </button>
+        ) : (
+          <div className="flex size-full items-center justify-center bg-muted/40 text-3xs text-muted-foreground">
+            {label.slice(0, 2).toUpperCase()}
+          </div>
+        )}
+        {open && displayUrl && (
+          <ExpandedImageDialog
+            preview={{ images: [{ src: displayUrl, name: caption ?? label }], index: 0 }}
+            onClose={() => setOpen(false)}
+          />
+        )}
+      </>
+    );
+  }
+
+  const buttonClass = frameless
+    ? "block w-full cursor-zoom-in overflow-hidden"
+    : "block w-full cursor-zoom-in overflow-hidden rounded-lg border border-border/60 bg-muted/30";
+  const imgClass = natural
+    ? "block max-h-[460px] w-full object-contain"
+    : "block max-h-[380px] w-full object-contain";
+
   return (
-    <figure className="min-w-0 space-y-1">
-      {caption && (
+    <figure className={frameless ? "min-w-0" : "min-w-0 space-y-1"}>
+      {caption && !frameless && (
         <figcaption className="truncate text-xs text-muted-foreground">{caption}</figcaption>
       )}
       {displayUrl && failed !== displayUrl ? (
@@ -328,14 +383,14 @@ export function Visual({
             type="button"
             onClick={() => setOpen(true)}
             aria-label={gt`Zoom image`}
-            className="block h-52 w-full cursor-zoom-in overflow-hidden rounded-lg border border-border/60 bg-muted/40"
+            className={buttonClass}
           >
             <img
               src={displayUrl}
               alt={caption ?? label}
               loading="lazy"
               referrerPolicy="no-referrer"
-              className="size-full object-contain"
+              className={imgClass}
               onError={() => setFailed(displayUrl)}
             />
           </button>
@@ -347,7 +402,7 @@ export function Visual({
           )}
         </>
       ) : (
-        <p className={muted}>
+        <p className={`${muted} ${frameless ? "p-3" : ""}`}>
           {local && asset._tag === "Loading" ? gt`Loading image…` : gt`Image unavailable`}
         </p>
       )}
