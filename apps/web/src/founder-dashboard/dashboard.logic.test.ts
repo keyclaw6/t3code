@@ -15,9 +15,13 @@ import {
   extractCopySection,
   formatDecisionReply,
   gitTextBlobId,
+  isActiveCoreCompany,
   mergeDecisionCopies,
   parseBoardMembers,
+  parseCompanyStateInactive,
   parseDecisionFile,
+  parseDecisionsLog,
+  parseDepartmentState,
   parseMissionFile,
   parseNonGoals,
   parseStrictInstant,
@@ -498,6 +502,7 @@ describe("v2 decisions, live timers, blob receipts & provenance merge", () => {
           lane: "linkedin-posts",
           reversibility: "reversible",
           readyAt: "2026-12-22T09:00:00+01:00",
+          reviewAvailableAt: "2026-12-22T09:30:00+01:00",
           publishAt: "2026-12-24T10:00:00+01:00",
           task: "task-post-1",
           commit: "0123456789abcdef0123456789abcdef01234567",
@@ -649,6 +654,7 @@ describe("v2 decisions, live timers, blob receipts & provenance merge", () => {
           lane: "linkedin-posts",
           reversibility: "reversible",
           readyAt: "2026-12-22T09:00:00+01:00",
+          reviewAvailableAt: "2026-12-22T09:30:00+01:00",
           publishAt: "2026-12-24T10:00:00+01:00",
           task: "task-post-1",
           origin: { environmentId: "asus", threadId: "thread-1" },
@@ -825,5 +831,132 @@ describe("v2 decisions, live timers, blob receipts & provenance merge", () => {
       now: "Testing 3 post formats",
       next: "Pick winning angle",
     });
+  });
+
+  it("filters active core companies accurately and parses department states & decision logs", async () => {
+    // Active core companies pass
+    expect(
+      isActiveCoreCompany({
+        hasCore: true,
+        hasAuthority: true,
+        hasLead: true,
+        hasVision: false,
+        hasRegistry: false,
+        explicitlyInactive: false,
+      }),
+    ).toBe(true);
+    expect(
+      isActiveCoreCompany({
+        hasCore: true,
+        hasAuthority: false,
+        hasLead: false,
+        hasVision: true,
+        hasRegistry: false,
+        explicitlyInactive: false,
+      }),
+    ).toBe(true);
+
+    // Non-core repos, personal router (registry.toml), and inactive companies are excluded
+    expect(
+      isActiveCoreCompany({
+        hasCore: false,
+        hasAuthority: false,
+        hasLead: false,
+        hasVision: true,
+        hasRegistry: false,
+        explicitlyInactive: false,
+      }),
+    ).toBe(false);
+    expect(
+      isActiveCoreCompany({
+        hasCore: true,
+        hasAuthority: false,
+        hasLead: false,
+        hasVision: false,
+        hasRegistry: true,
+        explicitlyInactive: false,
+      }),
+    ).toBe(false);
+    expect(
+      isActiveCoreCompany({
+        hasCore: true,
+        hasAuthority: true,
+        hasLead: true,
+        hasVision: false,
+        hasRegistry: false,
+        explicitlyInactive: parseCompanyStateInactive(
+          JSON.stringify({ live_business_authority_activated: false }),
+        ),
+      }),
+    ).toBe(false);
+
+    // Department state parsing
+    const dept = parseDepartmentState(
+      "social-media",
+      "# Social media: current state\n\n## Now\nRunning LinkedIn.\n\n## Next\nReview batch 2.\n",
+      1,
+      3,
+    );
+    expect(dept).toEqual({
+      slug: "social-media",
+      name: "Social media",
+      inboxCount: 1,
+      queueCount: 3,
+      sections: [
+        { title: "Now", body: "Running LinkedIn." },
+        { title: "Next", body: "Review batch 2." },
+      ],
+    });
+
+    // Decision log parsing: Markdown table (docs/DECISIONS.md) and dated sections (DECISIONS.md)
+    const tableLog = parseDecisionsLog(
+      [
+        "# Decisions",
+        "",
+        "| Date | Decision | Detail |",
+        "| --- | --- | --- |",
+        "| 2026-12-20 | Ship landing page | Approved dark theme |",
+        "| 2026-12-18 | Pick domain | Registered .com |",
+      ].join("\n"),
+    );
+    expect(tableLog).toHaveLength(2);
+    expect(tableLog[0]).toMatchObject({
+      date: "2026-12-20",
+      title: "Ship landing page",
+      body: "Approved dark theme",
+    });
+
+    const sectionLog = parseDecisionsLog(
+      [
+        "# Decision log",
+        "",
+        "## 2026-12-01 — Brand voice",
+        "Keep Danish copy calm.",
+        "",
+        "## 2026-12-19 — LinkedIn cadence",
+        "Post twice a week.",
+      ].join("\n"),
+    );
+    expect(sectionLog).toHaveLength(2);
+    expect(sectionLog[0]).toMatchObject({
+      date: "2026-12-19",
+      title: "LinkedIn cadence",
+      body: "Post twice a week.",
+    });
+
+    // Exact Git SHA-1 blob parity with core/tools/fixtures/decisions-fixtures.json
+    const danishQuoted = extractCopySection(
+      "# Queue\n\n## Text (v2, Danish)\n> Første linje med æøå.\n> Anden linje.\n\n## Notes\nIgnore\n",
+      "Text (v2, Danish)",
+    );
+    expect(danishQuoted).toBe("Første linje med æøå.\nAnden linje.\n");
+    expect(await gitTextBlobId(danishQuoted!)).toBe("5da27903c5f9f73c4502dd3f6de92da13819b920");
+
+    const plainSection = extractCopySection(
+      "# Queue\n\n## Draft\nHello world\nSecond line\n",
+      "Draft",
+    );
+    expect(plainSection).toBe("Hello world\nSecond line\n");
+    expect(await gitTextBlobId(plainSection!)).toBe("c58903bd79a395051755b3b0fe9c2a96199b17d9");
   });
 });

@@ -8,7 +8,9 @@ import {
   parseBoardMembers,
   parseTimedLanes,
   type CheckoutVcsFacts,
+  type DecisionLogEntry,
   type DecisionOrigin,
+  type DepartmentSummary,
   type MissionEntry,
   type NonGoalEntry,
   type ParsedDecision,
@@ -392,15 +394,20 @@ export interface CompanyPlanSummary<
   TSpace extends { readonly threads: readonly (Owner & { id: string; title: string })[] },
 > extends CompanyOverview {
   readonly companyName: string;
+  readonly vision: string | null | undefined;
+  readonly goToMarket: string | null | undefined;
   readonly nonGoals: readonly NonGoalEntry[] | null | undefined;
   readonly missions: readonly {
     readonly mission: MissionEntry;
     readonly thread: TSpace["threads"][number] | undefined;
   }[];
+  readonly departments: readonly DepartmentSummary[];
+  readonly decisionLog: readonly DecisionLogEntry[];
   readonly timedLanes: readonly TimedLane[];
   readonly boardMembers: readonly string[];
   readonly usesClickUpDecisions: boolean;
   readonly leadThread: TSpace["threads"][number] | undefined;
+  readonly primarySpace: TSpace | undefined;
 }
 
 function metricsFreshness(metrics: readonly Metric[]) {
@@ -475,8 +482,12 @@ export function mergeCompanyPlans<
       | {
           readonly authority: string | null | undefined;
           readonly plan: string | null | undefined;
+          readonly vision: string | null | undefined;
+          readonly goToMarket: string | null | undefined;
           readonly nonGoals: readonly NonGoalEntry[] | null | undefined;
           readonly missions: readonly MissionEntry[];
+          readonly departments: readonly DepartmentSummary[];
+          readonly decisionLog: readonly DecisionLogEntry[];
           readonly metrics: readonly Metric[] | null | undefined;
         }
       | null
@@ -488,6 +499,12 @@ export function mergeCompanyPlans<
   return base.map((overview) => {
     const members = byGroup.get(overview.groupKey) ?? [];
     const loaded = members.filter((s) => s.files != null);
+    const vision =
+      loaded.find((s) => typeof s.files?.vision === "string")?.files?.vision ??
+      (loaded.every((s) => s.files?.vision === null) ? null : undefined);
+    const goToMarket =
+      loaded.find((s) => typeof s.files?.goToMarket === "string")?.files?.goToMarket ??
+      (loaded.every((s) => s.files?.goToMarket === null) ? null : undefined);
     const nonGoals =
       loaded.find((s) => Array.isArray(s.files?.nonGoals))?.files?.nonGoals ??
       (loaded.every((s) => s.files?.nonGoals === null) ? null : undefined);
@@ -502,6 +519,14 @@ export function mergeCompanyPlans<
         missionMap.set(mission.slug, { mission, thread });
       }
     }
+    const departmentMap = new Map<string, DepartmentSummary>();
+    for (const member of loaded) {
+      for (const dept of member.files?.departments ?? []) {
+        if (!departmentMap.has(dept.slug)) departmentMap.set(dept.slug, dept);
+      }
+    }
+    const decisionLog =
+      loaded.find((s) => (s.files?.decisionLog.length ?? 0) > 0)?.files?.decisionLog ?? [];
     const timedLanes = [...parseTimedLanes(overview.authority).values()];
     const boardMembers = parseBoardMembers(overview.authority);
     const companyName =
@@ -514,12 +539,17 @@ export function mergeCompanyPlans<
     return {
       ...overview,
       companyName,
+      vision,
+      goToMarket,
       nonGoals,
       missions: [...missionMap.values()],
+      departments: [...departmentMap.values()].toSorted((a, b) => a.name.localeCompare(b.name)),
+      decisionLog,
       timedLanes,
       boardMembers,
       usesClickUpDecisions,
       leadThread,
+      primarySpace: loaded[0] ?? members[0],
     };
   });
 }

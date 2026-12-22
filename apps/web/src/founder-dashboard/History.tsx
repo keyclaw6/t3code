@@ -1,6 +1,5 @@
-import { reportedScheduledRunStatus, type ScheduledTask } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
-import { CalendarClockIcon, HistoryIcon } from "lucide-react";
+import { BookOpenIcon, CheckCircle2Icon, HistoryIcon } from "lucide-react";
 import { useState } from "react";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
@@ -8,8 +7,8 @@ import type { Workspace } from "./Dashboard";
 import { isOpenDecision, type DecisionState } from "./decisions";
 import { OutboundFeed } from "./Outbound";
 import type { Outbound } from "./records";
-import type { MergedDecisionEntry } from "./scope";
-import { card, muted, OpenThread, type Thread } from "./shared";
+import type { CompanyPlanSummary, MergedDecisionEntry } from "./scope";
+import { card, FounderMarkdown, muted, OpenThread, type Thread } from "./shared";
 
 type OutboundEntry = { row: Outbound; space: Workspace; thread: Thread | undefined };
 
@@ -32,15 +31,15 @@ function stateBadgeVariant(state: DecisionState) {
 
 export function History({
   spaces,
+  companyPlans,
   decisions,
   outboundEntries,
-  tasksByEnv,
   more,
 }: {
   spaces: Workspace[];
+  companyPlans: readonly CompanyPlanSummary<Workspace>[];
   decisions: readonly MergedDecisionEntry<Workspace>[];
   outboundEntries: readonly OutboundEntry[];
-  tasksByEnv: Readonly<Record<string, readonly ScheduledTask[] | null>>;
   more: () => void;
 }) {
   const gt = useGT();
@@ -63,34 +62,6 @@ export function History({
     (d) => stateBucket(d.decision.state) === "expired",
   ).length;
 
-  // Live scheduled tasks belonging to the selected spaces
-  const threadLookup = new Map<string, Thread>();
-  const projectKeys = new Set<string>();
-  for (const space of spaces) {
-    projectKeys.add(JSON.stringify([space.project.environmentId, space.project.id]));
-    for (const thread of space.threads) {
-      threadLookup.set(JSON.stringify([thread.environmentId, thread.id]), thread);
-    }
-  }
-  const scopedTasks: {
-    readonly envId: string;
-    readonly task: ScheduledTask;
-    readonly thread: Thread | undefined;
-  }[] = [];
-  const seenTaskIds = new Set<string>();
-  for (const [envId, tasks] of Object.entries(tasksByEnv)) {
-    for (const task of tasks ?? []) {
-      const unique = JSON.stringify([envId, task.id]);
-      if (seenTaskIds.has(unique)) continue;
-      if (!projectKeys.has(JSON.stringify([envId, task.projectId]))) continue;
-      seenTaskIds.add(unique);
-      const thread = task.threadId
-        ? threadLookup.get(JSON.stringify([envId, task.threadId]))
-        : undefined;
-      scopedTasks.push({ envId, task, thread });
-    }
-  }
-
   const filteredFinished = finishedDecisions.filter(
     (entry) => archiveFilter === "all" || stateBucket(entry.decision.state) === archiveFilter,
   );
@@ -100,163 +71,203 @@ export function History({
     readonly label: string;
   }[] = [
     { id: "all", label: gt`All` },
-    { id: "decided", label: gt`Decided / Approved` },
-    { id: "rejected", label: gt`Rejected / Won't do` },
+    { id: "decided", label: gt`Decided` },
+    { id: "rejected", label: gt`Declined` },
     { id: "expired", label: gt`Expired` },
-    { id: "other", label: gt`Parked / Superseded` },
+    { id: "other", label: gt`Parked` },
   ];
 
-  return (
-    <div className="space-y-6">
-      {/* Attention & Outcome Telemetry */}
-      <section className={card}>
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <h2 className="font-semibold">
-            <T>Attention & outcome telemetry</T>
-          </h2>
-          <span className={muted}>
-            <T>Loaded workspace records only</T>
-          </span>
-        </div>
-        <div className="grid gap-3 @sm:grid-cols-2 @3xl:grid-cols-5">
-          <div>
-            <div className={muted}>
-              <T>Open decisions</T>
-            </div>
-            <div className="text-xl font-semibold tabular-nums">{openDecisions.length}</div>
-          </div>
-          <div>
-            <div className={muted}>
-              <T>Decided / Approved</T>
-            </div>
-            <div className="text-xl font-semibold tabular-nums">{decidedCount}</div>
-          </div>
-          <div>
-            <div className={muted}>
-              <T>Rejected / Won't do</T>
-            </div>
-            <div className="text-xl font-semibold tabular-nums">{rejectedCount}</div>
-          </div>
-          <div>
-            <div className={muted}>
-              <T>Expired (untouched)</T>
-            </div>
-            <div className="text-xl font-semibold tabular-nums">{expiredCount}</div>
-          </div>
-          <div>
-            <div className={muted}>
-              <T>Live T3 schedules</T>
-            </div>
-            <div className="text-xl font-semibold tabular-nums">
-              {scopedTasks.filter((t) => t.task.enabled).length} / {scopedTasks.length}
-            </div>
-          </div>
-        </div>
-      </section>
+  // Recently completed T3 runs across selected companies
+  const recentRuns: {
+    readonly companyName: string;
+    readonly thread: Thread;
+    readonly at: number;
+  }[] = [];
+  const seenThreads = new Set<string>();
+  for (const space of spaces) {
+    for (const thread of space.threads) {
+      const key = JSON.stringify([thread.environmentId, thread.id]);
+      if (seenThreads.has(key)) continue;
+      if (thread.latestRun?.status !== "completed" || !thread.latestRun.completedAt) continue;
+      const at = Date.parse(thread.latestRun.completedAt);
+      if (!Number.isFinite(at)) continue;
+      seenThreads.add(key);
+      recentRuns.push({ companyName: space.groupName, thread, at });
+    }
+  }
+  recentRuns.sort((a, b) => b.at - a.at);
+  const topRecentRuns = recentRuns.slice(0, 12);
 
-      {/* Live Scheduled Timers */}
-      <section className="space-y-3">
-        <div className="flex items-center gap-2">
-          <CalendarClockIcon className="size-4 text-muted-foreground" />
-          <h2 className="text-lg font-semibold tracking-tight">
-            <T>Live scheduled tasks</T>
-          </h2>
-        </div>
-        {scopedTasks.length === 0 ? (
-          <p className={muted}>
-            <T>No scheduled tasks found for the selected workspaces.</T>
-          </p>
-        ) : (
-          <div className="grid gap-3 @3xl:grid-cols-2">
-            {scopedTasks.map(({ envId, task, thread }) => {
-              const status = reportedScheduledRunStatus(task);
-              return (
-                <article key={JSON.stringify([envId, task.id])} className={card}>
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="font-medium truncate">{task.title}</p>
-                      <p className={muted}>
-                        {task.schedule.type === "once"
-                          ? `${gt`Once`} · ${new Date(task.schedule.runAt).toLocaleString()}`
-                          : task.schedule.type}
-                        {task.nextRunAt
-                          ? ` · ${gt`Next`} ${new Date(task.nextRunAt).toLocaleString()}`
-                          : ""}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <Badge variant={task.enabled ? "info" : "warning"}>
-                        {task.enabled ? gt`Enabled` : gt`Paused`}
-                      </Badge>
-                      <Badge variant="outline">{status}</Badge>
-                      {thread && <OpenThread thread={thread} />}
-                    </div>
-                  </div>
-                </article>
-              );
-            })}
+  const companiesWithDecisionLogs = companyPlans.filter((plan) => plan.decisionLog.length > 0);
+
+  return (
+    <div className="space-y-8">
+      {/* Compact Decision Summary */}
+      {decisions.length > 0 && (
+        <section className={card}>
+          <div className="grid gap-3 @sm:grid-cols-2 @3xl:grid-cols-4">
+            <div>
+              <div className={muted}>
+                <T>Open decisions</T>
+              </div>
+              <div className="text-xl font-semibold tabular-nums">{openDecisions.length}</div>
+            </div>
+            <div>
+              <div className={muted}>
+                <T>Decided</T>
+              </div>
+              <div className="text-xl font-semibold tabular-nums">{decidedCount}</div>
+            </div>
+            <div>
+              <div className={muted}>
+                <T>Declined</T>
+              </div>
+              <div className="text-xl font-semibold tabular-nums">{rejectedCount}</div>
+            </div>
+            <div>
+              <div className={muted}>
+                <T>Expired</T>
+              </div>
+              <div className="text-xl font-semibold tabular-nums">{expiredCount}</div>
+            </div>
           </div>
-        )}
-      </section>
+        </section>
+      )}
 
       {/* Finished Decisions Archive */}
-      <section className="space-y-3">
-        <div className="flex items-center gap-2">
-          <HistoryIcon className="size-4 text-muted-foreground" />
-          <h2 className="text-lg font-semibold tracking-tight">
-            <T>Finished decisions</T> ({finishedDecisions.length})
-          </h2>
-        </div>
-        <div className="flex flex-wrap gap-1">
-          {archiveTabs.map(({ id, label }) => (
-            <Button
-              key={id}
-              size="sm-pill"
-              variant={archiveFilter === id ? "secondary" : "ghost-muted"}
-              aria-pressed={archiveFilter === id}
-              onClick={() => setArchiveFilter(id)}
-            >
-              {label}
-            </Button>
-          ))}
-        </div>
-        {filteredFinished.length === 0 ? (
-          <p className={muted}>
-            <T>No finished decisions in this filter.</T>
-          </p>
-        ) : (
-          <div className="grid items-start gap-3 @3xl:grid-cols-2">
-            {filteredFinished.map((entry) => (
-              <article key={JSON.stringify([entry.groupKey, entry.decision.id])} className={card}>
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className={muted}>
-                    {entry.companyName} · {entry.decision.id} · v{entry.decision.version}
-                  </span>
-                  <Badge variant={stateBadgeVariant(entry.decision.state)}>
-                    {entry.decision.state}
-                  </Badge>
+      {finishedDecisions.length > 0 && (
+        <section className="space-y-3">
+          <div className="flex items-center gap-2">
+            <HistoryIcon className="size-4 text-muted-foreground" />
+            <h2 className="text-xl font-semibold tracking-tight">
+              <T>Past decisions</T> ({finishedDecisions.length})
+            </h2>
+          </div>
+          <div className="flex flex-wrap gap-1">
+            {archiveTabs.map(({ id, label }) => (
+              <Button
+                key={id}
+                size="sm-pill"
+                variant={archiveFilter === id ? "secondary" : "ghost-muted"}
+                aria-pressed={archiveFilter === id}
+                onClick={() => setArchiveFilter(id)}
+              >
+                {label}
+              </Button>
+            ))}
+          </div>
+          {filteredFinished.length === 0 ? (
+            <p className={muted}>
+              <T>No decisions in this filter.</T>
+            </p>
+          ) : (
+            <div className="grid items-start gap-3 @3xl:grid-cols-2">
+              {filteredFinished.map((entry) => (
+                <article key={JSON.stringify([entry.groupKey, entry.decision.id])} className={card}>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-foreground">{entry.companyName}</span>
+                    <Badge variant={stateBadgeVariant(entry.decision.state)}>
+                      {entry.decision.state}
+                    </Badge>
+                  </div>
+                  <h3 className="font-semibold">{entry.decision.title}</h3>
+                  {entry.decision.statusText && (
+                    <FounderMarkdown
+                      text={entry.decision.statusText}
+                      cwd={entry.space.project.workspaceRoot}
+                      environmentId={entry.space.project.environmentId}
+                      className="text-xs text-muted-foreground"
+                    />
+                  )}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <details className="flex-1 text-xs text-muted-foreground">
+                      <summary className="cursor-pointer font-medium">
+                        <T>Full record</T>
+                      </summary>
+                      <div className="mt-2 max-h-72 overflow-y-auto rounded-lg border border-border/60 bg-muted/20 p-3">
+                        <FounderMarkdown
+                          text={entry.decision.raw}
+                          cwd={entry.space.project.workspaceRoot}
+                          environmentId={entry.space.project.environmentId}
+                        />
+                      </div>
+                    </details>
+                    {entry.thread && <OpenThread thread={entry.thread} />}
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Company Decision Logs (DECISIONS.md / docs/DECISIONS.md) */}
+      {companiesWithDecisionLogs.length > 0 && (
+        <section className="space-y-4">
+          <div className="flex items-center gap-2">
+            <BookOpenIcon className="size-4 text-muted-foreground" />
+            <h2 className="text-xl font-semibold tracking-tight">
+              <T>Company decision log</T>
+            </h2>
+          </div>
+          {companiesWithDecisionLogs.map((plan) => {
+            const cwd = plan.primarySpace?.project.workspaceRoot;
+            const environmentId = plan.primarySpace?.project.environmentId;
+            return (
+              <div key={plan.groupKey} className="space-y-3">
+                <h3 className="text-base font-semibold">{plan.companyName}</h3>
+                <div className="grid items-start gap-3 @3xl:grid-cols-2">
+                  {plan.decisionLog.map((entry) => (
+                    <article key={entry.id} className={card}>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h4 className="font-semibold">{entry.title}</h4>
+                        {entry.date && <span className={muted}>{entry.date}</span>}
+                      </div>
+                      {entry.body && environmentId && (
+                        <FounderMarkdown
+                          text={entry.body}
+                          cwd={cwd}
+                          environmentId={environmentId}
+                        />
+                      )}
+                    </article>
+                  ))}
                 </div>
-                <h3 className="font-semibold">{entry.decision.title}</h3>
-                {entry.decision.statusText && <p className={muted}>{entry.decision.statusText}</p>}
+              </div>
+            );
+          })}
+        </section>
+      )}
+
+      {/* Outbound & Operations Activity */}
+      <OutboundFeed spaces={spaces} entries={outboundEntries} more={more} />
+
+      {/* Recently Completed Runs */}
+      {topRecentRuns.length > 0 && (
+        <section className="space-y-3">
+          <div className="flex items-center gap-2">
+            <CheckCircle2Icon className="size-4 text-muted-foreground" />
+            <h2 className="text-xl font-semibold tracking-tight">
+              <T>Recently completed work</T>
+            </h2>
+          </div>
+          <div className="grid gap-3 @3xl:grid-cols-2">
+            {topRecentRuns.map(({ companyName, thread, at }) => (
+              <article key={JSON.stringify([thread.environmentId, thread.id])} className={card}>
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <details className={`${muted} flex-1`}>
-                    <summary className="cursor-pointer">
-                      <T>Decision record</T>
-                    </summary>
-                    <pre className="mt-2 max-h-60 overflow-auto whitespace-pre-wrap text-2xs">
-                      {entry.decision.raw}
-                    </pre>
-                  </details>
-                  {entry.thread && <OpenThread thread={entry.thread} />}
+                  <div className="min-w-0 flex-1">
+                    <p className={muted}>
+                      {companyName} · {new Date(at).toLocaleString()}
+                    </p>
+                    <p className="font-medium truncate">{thread.title}</p>
+                  </div>
+                  <OpenThread thread={thread} />
                 </div>
               </article>
             ))}
           </div>
-        )}
-      </section>
-
-      {/* Outbound & Operations Audit Feed */}
-      <OutboundFeed spaces={spaces} entries={outboundEntries} more={more} />
+        </section>
+      )}
     </div>
   );
 }

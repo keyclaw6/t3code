@@ -15,10 +15,16 @@ import {
   extractCopySection,
   gitTextBlobId,
   isOpenDecision,
+  parseCompanyStateInactive,
   parseDecisionFile,
+  parseDecisionsLog,
+  parseDepartmentState,
   parseMissionFile,
   parseNonGoals,
   type CheckoutVcsFacts,
+  type CompanyCoreProbe,
+  type DecisionLogEntry,
+  type DepartmentSummary,
   type MissionEntry,
   type NonGoalEntry,
   type ParsedDecision,
@@ -34,13 +40,16 @@ import {
 } from "./records";
 import { decisionPage, planOperationReads, type Project } from "./scope";
 
-export const METRICS = "board/metrics.json";
+const METRICS = "board/metrics.json";
 export const OUTBOUND = "board/outbound.jsonl";
 export const OPERATIONS = "state/operations";
-export const AUTHORITY = "AUTHORITY.md";
-export const PLAN = "lead/PLAN.md";
-export const NON_GOALS = "lead/NON-GOALS.md";
-export const MISSIONS = "lead/missions";
+const AUTHORITY = "AUTHORITY.md";
+const PLAN = "lead/PLAN.md";
+const NON_GOALS = "lead/NON-GOALS.md";
+const MISSIONS = "lead/missions";
+const GO_TO_MARKET = "lead/go-to-market.md";
+const VISION = "VISION.md";
+const DEPARTMENTS = "departments";
 const DECISIONS = "decisions";
 const PENDING = "board/pending";
 const DECISION_LIMIT = 60;
@@ -55,8 +64,12 @@ export interface ResolvedCopySection {
 export interface Files {
   readonly authority: string | null | undefined;
   readonly plan: string | null | undefined;
+  readonly vision: string | null | undefined;
+  readonly goToMarket: string | null | undefined;
   readonly nonGoals: readonly NonGoalEntry[] | null | undefined;
   readonly missions: readonly MissionEntry[];
+  readonly departments: readonly DepartmentSummary[];
+  readonly decisionLog: readonly DecisionLogEntry[];
   readonly metrics: Metric[] | null | undefined;
   readonly decisions: readonly ParsedDecision[];
   readonly decisionsTotal: number;
@@ -76,8 +89,12 @@ type CachedOperation = { readonly row: Outbound } | { readonly error: true };
 interface BaseSnapshot {
   readonly authority: string | null | undefined;
   readonly plan: string | null | undefined;
+  readonly vision: string | null | undefined;
+  readonly goToMarket: string | null | undefined;
   readonly nonGoals: readonly NonGoalEntry[] | null | undefined;
   readonly missions: readonly MissionEntry[];
+  readonly departments: readonly DepartmentSummary[];
+  readonly decisionLog: readonly DecisionLogEntry[];
   readonly metrics: Metric[] | null | undefined;
   readonly decisions: readonly ParsedDecision[];
   readonly decisionsTotal: number;
@@ -171,25 +188,78 @@ async function loadBase(project: Project, signal: AbortSignal): Promise<BaseSnap
     }
   }
 
-  const [authority, plan, nonGoals, metrics, outbound] = await Promise.all([
+  const [
+    authority,
+    plan,
+    vision,
+    goToMarket,
+    nonGoals,
+    metrics,
+    outbound,
+    rootDecisions,
+    docsDecisions,
+  ] = await Promise.all([
     file(AUTHORITY, (s) => s),
     file(PLAN, (s) => s),
+    file(VISION, (s) => s),
+    file(GO_TO_MARKET, (s) => s),
     file(NON_GOALS, parseNonGoals),
     file(METRICS, parseMetrics),
     file(OUTBOUND, parseOutbound),
+    file("DECISIONS.md", (s) => parseDecisionsLog(s, 12)),
+    file("docs/DECISIONS.md", (s) => parseDecisionsLog(s, 12)),
   ]);
   if (outbound) outboundRows.push(...outbound.rows);
   if (outbound?.invalid) errors.add(OUTBOUND);
+  const decisionLog = rootDecisions?.length ? rootDecisions : (docsDecisions ?? []);
 
   signal.throwIfAborted();
   const jsonRe = /^[\w-][\w.-]*\.json$/i;
   const mdRe = /^[\w-][\w.-]*\.md$/i;
-  const [asks, allOperations, allDecisions, missionPaths] = await Promise.all([
+  const [asks, allOperations, allDecisions, missionPaths, deptEntries] = await Promise.all([
     listMatchingPaths(project, PENDING, jsonRe, errors),
     listMatchingPaths(project, OPERATIONS, jsonRe, errors),
     listMatchingPaths(project, DECISIONS, mdRe, errors),
     listMatchingPaths(project, MISSIONS, mdRe, errors),
+    list(project, DEPARTMENTS).catch(() => []),
   ]);
+
+  const departments: DepartmentSummary[] = [];
+  const deptSlugs = deptEntries
+    .filter((entry) => entry.kind === "directory" && entry.path.startsWith(DEPARTMENTS + "/"))
+    .map((entry) => entry.path.slice(DEPARTMENTS.length + 1))
+    .filter((slug) => !slug.includes("/") && !slug.startsWith("."))
+    .toSorted();
+
+  for (let i = 0; i < deptSlugs.length; i += 4) {
+    signal.throwIfAborted();
+    await Promise.all(
+      deptSlugs.slice(i, i + 4).map(async (slug) => {
+        const stateContents = await read(project, `${DEPARTMENTS}/${slug}/STATE.md`).catch(
+          () => null,
+        );
+        if (!stateContents) return;
+        const [inboxEntries, queueEntries] = await Promise.all([
+          list(project, `${DEPARTMENTS}/${slug}/inbox`).catch(() => []),
+          list(project, `${DEPARTMENTS}/${slug}/queue`).catch(() => []),
+        ]);
+        const countReal = (entries: readonly { path: string; kind: string }[]) =>
+          entries.filter((e) => {
+            const name = e.path.split("/").pop() ?? "";
+            return !name.startsWith(".") && !/^README/i.test(name);
+          }).length;
+        departments.push(
+          parseDepartmentState(
+            slug,
+            stateContents,
+            countReal(inboxEntries),
+            countReal(queueEntries),
+          ),
+        );
+      }),
+    );
+  }
+  departments.sort((a, b) => a.name.localeCompare(b.name));
 
   const decisionPaths = decisionPage(
     allDecisions.filter((p) => {
@@ -276,8 +346,12 @@ async function loadBase(project: Project, signal: AbortSignal): Promise<BaseSnap
   return {
     authority,
     plan,
+    vision,
+    goToMarket,
     nonGoals,
     missions,
+    departments,
+    decisionLog,
     metrics,
     decisions,
     decisionsTotal,
@@ -346,8 +420,12 @@ function assembleFiles(
   return {
     authority: base.authority,
     plan: base.plan,
+    vision: base.vision,
+    goToMarket: base.goToMarket,
     nonGoals: base.nonGoals,
     missions: base.missions,
+    departments: base.departments,
+    decisionLog: base.decisionLog,
     metrics: base.metrics,
     decisions: base.decisions,
     decisionsTotal: base.decisionsTotal,
@@ -519,5 +597,65 @@ export function EnvironmentTasksObserver({
   useEffect(() => {
     publish(tasks);
   }, [tasks]);
+  return null;
+}
+
+async function probeRaw(
+  project: Project,
+  relativePath: string,
+): Promise<{ readonly exists: boolean; readonly contents: string | null }> {
+  const result = await executeAtomQuery(
+    appAtomRegistry,
+    projectEnvironment.readFile({
+      environmentId: project.environmentId,
+      input: { cwd: project.workspaceRoot, relativePath, allowMissing: true },
+    }),
+    options,
+  );
+  if (result._tag === "Failure") return { exists: false, contents: null };
+  if (result.value.exists === false) return { exists: false, contents: null };
+  return { exists: true, contents: result.value.contents };
+}
+
+export function WorkspaceCoreProbe({
+  project,
+  report,
+}: {
+  project: Project;
+  report: (probe: CompanyCoreProbe) => void;
+}) {
+  const granted = useEnvironmentScope(project.environmentId, AuthFilesystemReadScope);
+  const publish = useEffectEvent(report);
+  const { id, environmentId, workspaceRoot } = project;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- lightweight core-carrying and active-company probe before full workspace reads
+  useEffect(() => {
+    if (!granted) return;
+    let cancelled = false;
+    const target = { id, environmentId, workspaceRoot };
+    void Promise.all([
+      probeRaw(target, "core/always-on.md"),
+      probeRaw(target, AUTHORITY),
+      probeRaw(target, "lead/lead-AGENTS.md"),
+      probeRaw(target, VISION),
+      probeRaw(target, "registry.toml"),
+      probeRaw(target, "state/company-state.json"),
+      probeRaw(target, "board/board.json"),
+    ]).then(([coreFile, authFile, leadFile, visionFile, regFile, companyState, boardConfig]) => {
+      if (cancelled) return;
+      publish({
+        hasCore: coreFile.exists,
+        hasAuthority: authFile.exists,
+        hasLead: leadFile.exists,
+        hasVision: visionFile.exists,
+        hasRegistry: regFile.exists,
+        explicitlyInactive:
+          parseCompanyStateInactive(companyState.contents) ||
+          parseCompanyStateInactive(boardConfig.contents),
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [granted, id, environmentId, workspaceRoot]);
   return null;
 }

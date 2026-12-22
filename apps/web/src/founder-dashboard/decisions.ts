@@ -70,6 +70,7 @@ export interface ParsedDecision {
   readonly batch: string | null;
   readonly lane: string | null;
   readonly reversibility: "reversible" | "compensatable" | "irreversible" | null;
+  readonly onTimeout: "hold" | "auto_approve" | null;
   readonly readyAt: string | null;
   readonly reviewAvailableAt: string | null;
   readonly publishAt: string | null;
@@ -213,6 +214,15 @@ const VALID_STATES = new Set<DecisionState>([
   "wont_do",
 ]);
 
+const STATUS_ALIASES: Readonly<Record<string, DecisionState>> = {
+  "prepared (unsent)": "prepared",
+  "waiting for the board": "waiting",
+  confirmed: "decided",
+  revised: "decided",
+  reversed: "rejected",
+  inconclusive: "closed",
+};
+
 const nonEmpty = Schema.Trimmed.check(Schema.isNonEmpty());
 const optionalText = Schema.optional(nonEmpty);
 
@@ -244,7 +254,9 @@ const JsonDecisionMetaSchema = Schema.Struct({
   version: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
   presented: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
   prepared: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
-  kind: Schema.optional(Schema.Literals(["decision", "errand", "calibration"])),
+  kind: Schema.optional(
+    Schema.Literals(["decision", "errand", "calibration", "checker-calibration"]),
+  ),
   origin: Schema.optional(JsonOriginSchema),
   quick: Schema.optional(Schema.Boolean),
   urgent: Schema.optional(Schema.Boolean),
@@ -320,15 +332,24 @@ function markdownSections(
 ): { readonly title: string; readonly body: string }[] {
   const mark = "#".repeat(level) + " ";
   const out: { title: string; body: string }[] = [];
-  let fence: string | null = null;
+  let fence: { char: string; len: number } | null = null;
   for (const line of body
     .replace(/^\uFEFF/, "")
     .replaceAll("\r\n", "\n")
     .split("\n")) {
-    const fm = /^[ \t]*(`{3,}|~{3,})/.exec(line);
+    const fm = /^[ ]{0,3}(`{3,}|~{3,})/.exec(line);
     if (fm) {
-      if (fence === null) fence = fm[1]![0]!;
-      else if (fm[1]![0] === fence) fence = null;
+      const char = fm[1]![0]!;
+      const len = fm[1]!.length;
+      if (fence === null) {
+        fence = { char, len };
+      } else if (
+        char === fence.char &&
+        len >= fence.len &&
+        line.slice(fm[0].length).trim() === ""
+      ) {
+        fence = null;
+      }
     }
     if (fence === null && line.startsWith(mark)) {
       out.push({ title: line.slice(mark.length).trim(), body: "" });
@@ -341,15 +362,39 @@ function markdownSections(
 
 function linesOutsideFences(text: string): string[] {
   const out: string[] = [];
-  let fence: string | null = null;
-  for (const line of text.replaceAll("\r\n", "\n").split("\n")) {
-    const fm = /^[ \t]*(`{3,}|~{3,})/.exec(line);
-    if (fm) {
-      if (fence === null) fence = fm[1]![0]!;
-      else if (fm[1]![0] === fence) fence = null;
+  let fence: { char: string; len: number } | null = null;
+  let inHtmlComment = false;
+  for (const rawLine of text.replaceAll("\r\n", "\n").split("\n")) {
+    let line = rawLine;
+    const fm = /^[ ]{0,3}(`{3,}|~{3,})/.exec(line);
+    if (fm && !inHtmlComment) {
+      const char = fm[1]![0]!;
+      const len = fm[1]!.length;
+      if (fence === null) {
+        fence = { char, len };
+      } else if (
+        char === fence.char &&
+        len >= fence.len &&
+        line.slice(fm[0].length).trim() === ""
+      ) {
+        fence = null;
+      }
       continue;
     }
-    if (fence === null) out.push(line);
+    if (fence !== null) continue;
+    if (inHtmlComment) {
+      const endIdx = line.indexOf("-->");
+      if (endIdx < 0) continue;
+      inHtmlComment = false;
+      line = line.slice(endIdx + 3);
+    }
+    line = line.replace(/<!--[\s\S]*?-->/g, "");
+    const openIdx = line.indexOf("<!--");
+    if (openIdx >= 0) {
+      inHtmlComment = true;
+      line = line.slice(0, openIdx);
+    }
+    out.push(line);
   }
   return out;
 }
@@ -613,8 +658,9 @@ function parseV2Decision(
   const meta = decodeJsonDecisionMeta(parsedUnknown);
 
   if (meta.id && meta.id !== id) warnings.push(`id "${meta.id}" differs from filename "${id}"`);
-  const statusLower = meta.status.toLowerCase() as DecisionState;
-  const state: DecisionState = VALID_STATES.has(statusLower) ? statusLower : "unknown";
+  const rawStatus = meta.status.toLowerCase();
+  const mappedStatus = STATUS_ALIASES[rawStatus] ?? (rawStatus as DecisionState);
+  const state: DecisionState = VALID_STATES.has(mappedStatus) ? mappedStatus : "unknown";
   if (state === "unknown") warnings.push(`Unknown status "${meta.status}"`);
 
   if (meta.origin && !meta.origin.environmentId) {
@@ -715,7 +761,7 @@ function parseV2Decision(
         }
       : null;
 
-  const kind = meta.kind ?? "decision";
+  const kind = meta.kind === "checker-calibration" ? "calibration" : (meta.kind ?? "decision");
   const quickReplyAllowed =
     state === "waiting" &&
     kind !== "errand" &&
@@ -745,6 +791,7 @@ function parseV2Decision(
     batch: meta.batch ?? null,
     lane: meta.lane ?? null,
     reversibility: meta.reversibility ?? null,
+    onTimeout: meta.onTimeout ?? null,
     readyAt: meta.readyAt ?? null,
     reviewAvailableAt: meta.reviewAvailableAt ?? null,
     publishAt: meta.publishAt ?? null,
@@ -1011,6 +1058,7 @@ function parseLegacyDecision(path: string, id: string, raw: string): ParsedDecis
     batch: null,
     lane: null,
     reversibility: null,
+    onTimeout: null,
     readyAt,
     reviewAvailableAt: null,
     publishAt: null,
@@ -1058,6 +1106,7 @@ export function parseDecisionFile(path: string, contents: string): ParsedDecisio
       batch: null,
       lane: null,
       reversibility: null,
+      onTimeout: null,
       readyAt: null,
       reviewAvailableAt: null,
       publishAt: null,
@@ -1089,6 +1138,7 @@ export function parseTimedLanes(authority: string | null | undefined): Map<strin
   if (hits.length !== 1) return lanes;
   const seen = new Set<string>();
   for (const line of linesOutsideFences(hits[0]!.body)) {
+    if (/^(?: {4}|\t)/.test(line)) continue;
     const m = TIMED_LANE_RE.exec(line.trim());
     if (!m) continue;
     const lane = m[1]!;
@@ -1141,7 +1191,7 @@ export function evaluateLiveTimer(
     return { kind: "none" };
   }
   const publishMs = parseStrictInstant(decision.publishAt);
-  const startMs = parseStrictInstant(decision.reviewAvailableAt ?? decision.readyAt);
+  const startMs = parseStrictInstant(decision.reviewAvailableAt);
   const req = (
     reason: Extract<LiveTimerStatus, { kind: "requires_ok" }>["reason"],
   ): LiveTimerStatus => ({
@@ -1151,7 +1201,14 @@ export function evaluateLiveTimer(
   });
 
   if (!decision.lane) return req("no_lane");
-  if (decision.state !== "waiting" || decision.warnings.length > 0 || decision.parseError) {
+  if (
+    decision.state !== "waiting" ||
+    decision.kind === "errand" ||
+    decision.draft !== null ||
+    decision.onTimeout === "hold" ||
+    decision.warnings.length > 0 ||
+    decision.parseError
+  ) {
     return req("not_ready");
   }
   if (!Number.isFinite(publishMs) || !Number.isFinite(startMs)) return req("bad_time");
@@ -1326,4 +1383,124 @@ export function formatStopTimerMessage(input: {
     "From: Founder Dashboard",
   ];
   return lines.join("\n");
+}
+
+export interface CompanyCoreProbe {
+  readonly hasCore: boolean;
+  readonly hasAuthority: boolean;
+  readonly hasLead: boolean;
+  readonly hasVision: boolean;
+  readonly hasRegistry: boolean;
+  readonly explicitlyInactive: boolean;
+}
+
+export function parseCompanyStateInactive(contents: string | null): boolean {
+  if (!contents) return false;
+  try {
+    const parsed: unknown = JSON.parse(contents);
+    if (!parsed || typeof parsed !== "object") return false;
+    const rec = parsed as Record<string, unknown>;
+    if (rec.live_business_authority_activated === false) return true;
+    if (rec.active === false || rec.archived === true) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export function isActiveCoreCompany(probe: CompanyCoreProbe): boolean {
+  if (!probe.hasCore || probe.explicitlyInactive) return false;
+  if (probe.hasRegistry && !probe.hasAuthority && !probe.hasLead) return false;
+  return probe.hasAuthority || probe.hasLead || probe.hasVision;
+}
+
+export interface DepartmentSection {
+  readonly title: string;
+  readonly body: string;
+}
+
+export interface DepartmentSummary {
+  readonly slug: string;
+  readonly name: string;
+  readonly sections: readonly DepartmentSection[];
+  readonly inboxCount: number;
+  readonly queueCount: number;
+}
+
+function humanizeSlug(slug: string): string {
+  return slug
+    .split(/[-_]+/)
+    .filter(Boolean)
+    .map((part) => part[0]!.toUpperCase() + part.slice(1))
+    .join(" ");
+}
+
+export function parseDepartmentState(
+  slug: string,
+  contents: string,
+  inboxCount: number,
+  queueCount: number,
+): DepartmentSummary {
+  const normalized = contents.replace(/^\uFEFF/, "").replaceAll("\r\n", "\n");
+  const h1 = /^# (.+)$/m.exec(normalized)?.[1]?.trim();
+  const cleanTitle = h1 ? h1.replace(/:\s*current state$/i, "").trim() : "";
+  const name = cleanTitle || humanizeSlug(slug);
+  const sections = markdownSections(normalized, 2)
+    .map((sec) => ({ title: sec.title, body: sec.body.trim() }))
+    .filter((sec) => sec.title && sec.body);
+  return { slug, name, sections, inboxCount, queueCount };
+}
+
+export interface DecisionLogEntry {
+  readonly id: string;
+  readonly date: string | null;
+  readonly title: string;
+  readonly body: string;
+}
+
+export function parseDecisionsLog(contents: string, limit = 12): DecisionLogEntry[] {
+  const normalized = contents.replace(/^\uFEFF/, "").replaceAll("\r\n", "\n");
+  const lines = normalized.split("\n");
+  const tableHeaderIdx = lines.findIndex((line) =>
+    /^\|\s*Date\s*\|\s*Decision\s*\|\s*Detail\s*\|/i.test(line.trim()),
+  );
+  if (tableHeaderIdx >= 0) {
+    const out: DecisionLogEntry[] = [];
+    for (let i = tableHeaderIdx + 2; i < lines.length && out.length < limit; i++) {
+      const line = lines[i]!.trim();
+      if (!line.startsWith("|")) break;
+      const cells = line
+        .slice(1, line.endsWith("|") ? -1 : undefined)
+        .split("|")
+        .map((c) => c.trim());
+      if (cells.length < 2 || !cells[1]) continue;
+      out.push({
+        id: `row-${i}`,
+        date: cells[0] || null,
+        title: cells[1]!,
+        body: cells[2] ?? "",
+      });
+    }
+    return out;
+  }
+
+  const secs = markdownSections(normalized, 2).filter((s) => s.title && s.body.trim());
+  if (!secs.length) return [];
+  const firstDate = Date.parse(secs[0]!.title.split(/\s+[—-]\s+/)[0] ?? "");
+  const lastDate = Date.parse(secs[secs.length - 1]!.title.split(/\s+[—-]\s+/)[0] ?? "");
+  const ordered =
+    Number.isFinite(firstDate) && Number.isFinite(lastDate) && lastDate > firstDate
+      ? [...secs].reverse()
+      : secs;
+  return ordered.slice(0, limit).map((sec, idx) => {
+    const parts = sec.title.split(/\s+[—–-]\s+/);
+    const maybeDate = parts.length > 1 ? parts[0]!.trim() : null;
+    const title = parts.length > 1 ? parts.slice(1).join(" - ").trim() : sec.title;
+    return {
+      id: `sec-${idx}-${sec.title.slice(0, 24)}`,
+      date: maybeDate,
+      title,
+      body: sec.body.trim(),
+    };
+  });
 }

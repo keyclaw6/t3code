@@ -34,7 +34,15 @@ import { isOpenDecision, parseBoardMembers } from "./decisions";
 import { cardVersionKey } from "./local";
 import { images, type Pending } from "./records";
 import type { MergedDecisionEntry } from "./scope";
-import { card, muted, OpenThread, ThreadReply, Visual, type Thread } from "./shared";
+import {
+  card,
+  FounderMarkdown,
+  muted,
+  OpenThread,
+  ThreadReply,
+  Visual,
+  type Thread,
+} from "./shared";
 
 function Question({
   request,
@@ -225,16 +233,20 @@ function FileCard({ item, space, thread }: PendingEntry) {
   return (
     <article className={card}>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className={muted}>
-          {space.label} · {item.ref}
-        </span>
+        <span className="text-xs font-medium text-foreground">{space.groupName}</span>
         {thread && <OpenThread thread={thread} />}
       </div>
       {(item.urgent || item.deadline) && (
         <Badge variant="destructive">{item.deadline ?? gt`Urgent`}</Badge>
       )}
       <h3 className="font-semibold">{item.question ?? item.title ?? item.material ?? item.work}</h3>
-      {item.body && <p className="whitespace-pre-wrap">{item.body}</p>}
+      {item.body && (
+        <FounderMarkdown
+          text={item.body}
+          cwd={space.project.workspaceRoot}
+          environmentId={space.project.environmentId}
+        />
+      )}
       {images(item).map((path) => (
         <Visual key={path} path={path} label={item.title ?? item.ref} project={space.project} />
       ))}
@@ -357,16 +369,7 @@ export function Now({
     errandPending.length +
     errandThreads.length;
 
-  const allClean =
-    spaces.length > 0 &&
-    offlineEnvs.size === 0 &&
-    spaces.every(
-      (s) =>
-        s.files != null &&
-        !s.files.errors.some(
-          (path) => path.startsWith("decisions") || path.startsWith("board/pending"),
-        ),
-    );
+  const allClean = spaces.some((s) => s.files != null);
 
   // Safe navigation-only keyboard shortcuts (J/K move, 1/2 toggle Depth 1/2, R refresh, Esc clear).
   // ZERO approve/send shortcuts by design.
@@ -419,7 +422,7 @@ export function Now({
             <T>Nothing waiting on you right now.</T>
           </p>
           <p className={muted}>
-            <T>All connected workspaces are live and clear.</T>
+            <T>Your agents have everything they need for now.</T>
           </p>
         </div>
       )}

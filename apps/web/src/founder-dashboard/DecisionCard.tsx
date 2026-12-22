@@ -45,6 +45,7 @@ import type { MergedDecisionEntry } from "./scope";
 import {
   card,
   CommitDiffPreview,
+  FounderMarkdown,
   muted,
   OpenThread,
   SpeechTextarea,
@@ -393,9 +394,6 @@ export function DecisionCard({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="text-xs font-medium text-foreground">{entry.companyName}</span>
-          <span className={muted}>
-            · {decision.id} · v{decision.version}
-          </span>
           {age && <span className={muted}>· {age}</span>}
           {decision.urgent && (
             <Badge variant="destructive">
@@ -413,17 +411,7 @@ export function DecisionCard({
               <T>Errand</T>
             </Badge>
           )}
-          {decision.legacy && (
-            <Badge variant="outline">
-              <T>Legacy</T>
-            </Badge>
-          )}
           <TimerBadge timer={timer} />
-          {entry.stale.map((s) => (
-            <Badge key={s.env} variant="warning">
-              {s.env} · {s.behind} <T>behind (last fetch)</T>
-            </Badge>
-          ))}
           {sentAt !== undefined && (
             <Badge variant="success">
               <T>Sent · awaiting agent</T>
@@ -491,51 +479,61 @@ export function DecisionCard({
             {decision.asks.length > 1 && (
               <p className="text-xs font-medium text-muted-foreground">{ask.key}</p>
             )}
-            <p className="whitespace-pre-wrap leading-relaxed">{ask.text}</p>
+            <FounderMarkdown
+              text={ask.text}
+              cwd={space.project.workspaceRoot}
+              environmentId={space.project.environmentId}
+            />
           </div>
         ))}
       </div>
 
-      {/* Visuals (fetched & SHA-1 blob-hashed) */}
+      {/* Visuals (fetched & SHA-1 blob-hashed internally; zero paths/hashes shown on screen) */}
       {decision.images.length > 0 && (
         <div className={`grid gap-3 ${decision.images.length > 1 ? "sm:grid-cols-2" : ""}`}>
-          {decision.images.map((path) => (
+          {decision.images.map((path, idx) => (
             <Visual
               key={path}
               project={space.project}
               path={path}
-              label={path.split("/").pop() ?? path}
+              label={`${decision.title} ${idx + 1}`}
               onDigest={handleDigest}
             />
           ))}
         </div>
       )}
 
-      {/* Exact Copy Blocks */}
-      {resolvedCopies.map(({ ref, found }) => (
+      {/* Exact Copy Blocks (clean formatted prose; blob hashes stay hidden in Seen receipts) */}
+      {resolvedCopies.map(({ ref, found }, idx) => (
         <div
           key={`${ref.path}#${ref.heading}`}
-          className="space-y-1.5 rounded-lg border border-border bg-muted/30 p-3"
+          className="space-y-2 rounded-lg border border-border bg-muted/30 p-3.5"
         >
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-            <span>
-              <code>{ref.path}</code> · {ref.heading}
-            </span>
-            {found?.blob ? (
-              <code>blob {found.blob.slice(0, 8)}</code>
-            ) : (
-              <Badge variant="error">
-                <T>Copy missing or duplicated</T>
-              </Badge>
-            )}
-          </div>
+          {(resolvedCopies.length > 1 || !found?.text) && (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+              {resolvedCopies.length > 1 && (
+                <span className="font-medium">
+                  <T>Draft</T> {idx + 1}
+                </span>
+              )}
+              {!found?.text && (
+                <Badge variant="error">
+                  <T>Draft text unavailable</T>
+                </Badge>
+              )}
+            </div>
+          )}
           {found?.text ? (
-            <blockquote className="border-l-2 border-primary/40 pl-3 text-sm whitespace-pre-wrap">
-              {found.text.trimEnd()}
-            </blockquote>
+            <div className="border-l-2 border-primary/40 pl-3">
+              <FounderMarkdown
+                text={found.text.trimEnd()}
+                cwd={space.project.workspaceRoot}
+                environmentId={space.project.environmentId}
+              />
+            </div>
           ) : (
             <p className="text-xs text-destructive-foreground">
-              <T>Could not resolve a unique copy section. Open the raw source before replying.</T>
+              <T>Could not load the exact draft text. Inspect details before replying.</T>
             </p>
           )}
         </div>
@@ -567,14 +565,19 @@ export function DecisionCard({
       {decision.draft && (
         <details className="rounded-lg border border-warning/40 bg-warning/10 p-3 text-xs">
           <summary className="cursor-pointer font-medium text-warning-foreground">
-            <T>Replacement draft (not sent)</T> · v{decision.draft.version} ·{" "}
-            <T>quick reply disabled</T>
+            <T>Newer draft prepared (not sent yet)</T>
           </summary>
           {decision.draft.text ? (
-            <p className="mt-2 whitespace-pre-wrap text-foreground">{decision.draft.text}</p>
+            <div className="mt-2">
+              <FounderMarkdown
+                text={decision.draft.text}
+                cwd={space.project.workspaceRoot}
+                environmentId={space.project.environmentId}
+              />
+            </div>
           ) : (
             <p className="mt-2 text-muted-foreground">
-              <T>Inspect the raw source to view the prepared revision.</T>
+              <T>Inspect details to view the prepared revision.</T>
             </p>
           )}
         </details>
@@ -773,7 +776,7 @@ export function DecisionCard({
                     : !canSend
                       ? gt`Read only`
                       : sendStatus === "sent"
-                        ? gt`Sent to thread with Seen receipts`
+                        ? gt`Sent to thread`
                         : sendStatus === "failed"
                           ? gt`Check the thread before retrying.`
                           : null}
@@ -806,64 +809,80 @@ export function DecisionCard({
         className="border-t pt-2 text-xs"
       >
         <summary className="cursor-pointer font-medium text-muted-foreground hover:text-foreground">
-          <T>Depth 1 · Why & tradeoffs</T>
+          <T>Why & tradeoffs</T>
         </summary>
-        <div className="mt-2 whitespace-pre-wrap leading-relaxed text-foreground">
-          {decision.why || (
+        <div className="mt-2 text-foreground">
+          {decision.why ? (
+            <FounderMarkdown
+              text={decision.why}
+              cwd={space.project.workspaceRoot}
+              environmentId={space.project.environmentId}
+            />
+          ) : (
             <span className={muted}>
-              <T>No Depth 1 rationale recorded.</T>
+              <T>No additional rationale recorded.</T>
             </span>
           )}
         </div>
       </details>
 
-      {/* Depth 2: Assumptions, evidence & receipts */}
+      {/* Depth 2: Background & evidence */}
       <details
         open={showDepth2}
         onToggle={(e) => setDepth2Open(e.currentTarget.open)}
         className="border-t pt-2 text-xs"
       >
         <summary className="cursor-pointer font-medium text-muted-foreground hover:text-foreground">
-          <T>Depth 2 · Assumptions, evidence & receipts</T>
+          <T>Background & evidence</T>
         </summary>
-        <div className="mt-2 space-y-2 leading-relaxed">
-          {decision.evidence && <p className="whitespace-pre-wrap">{decision.evidence}</p>}
-          {decision.legacy && decision.detail && (
-            <pre className="max-h-56 overflow-auto rounded border border-border/60 bg-muted/30 p-2 text-2xs whitespace-pre-wrap">
-              {decision.detail}
-            </pre>
+        <div className="mt-2 space-y-2.5 leading-relaxed">
+          {decision.evidence && (
+            <FounderMarkdown
+              text={decision.evidence}
+              cwd={space.project.workspaceRoot}
+              environmentId={space.project.environmentId}
+            />
           )}
-          <div className="space-y-1 text-muted-foreground">
-            <p>
-              <strong>
-                <T>Source</T>:
-              </strong>{" "}
-              <code>{decision.path}</code>
-              {decision.origin?.threadId && (
-                <>
-                  {" "}
-                  · <T>thread</T> <code>{decision.origin.threadId}</code>
-                </>
-              )}
-            </p>
-            {(decision.lane || decision.reversibility || decision.publishAt || decision.taskId) && (
+          {decision.legacy && decision.detail && (
+            <div className="rounded-lg border border-border/60 bg-muted/20 p-3">
+              <FounderMarkdown
+                text={decision.detail}
+                cwd={space.project.workspaceRoot}
+                environmentId={space.project.environmentId}
+              />
+            </div>
+          )}
+          <details className="pt-1 text-muted-foreground">
+            <summary className="cursor-pointer">
+              <T>Technical details</T>
+            </summary>
+            <div className="mt-1.5 space-y-1">
               <p>
-                {[
-                  decision.lane && `lane: ${decision.lane}`,
-                  decision.reversibility && `reversibility: ${decision.reversibility}`,
-                  decision.publishAt && `publishAt: ${decision.publishAt}`,
-                  decision.taskId && `task: ${decision.taskId}`,
-                ]
-                  .filter(Boolean)
-                  .join(" · ")}
+                <code>{decision.path}</code>
+                {decision.origin?.threadId && (
+                  <>
+                    {" "}
+                    · <code>{decision.origin.threadId}</code>
+                  </>
+                )}
               </p>
-            )}
-            {seenReceipts.length > 0 && (
-              <div>
-                <strong>
-                  <T>Seen receipts attached on send</T>:
-                </strong>
-                <ul className="mt-1 list-disc pl-4">
+              {(decision.lane ||
+                decision.reversibility ||
+                decision.publishAt ||
+                decision.taskId) && (
+                <p>
+                  {[
+                    decision.lane && `lane: ${decision.lane}`,
+                    decision.reversibility && `reversibility: ${decision.reversibility}`,
+                    decision.publishAt && `publishAt: ${decision.publishAt}`,
+                    decision.taskId && `task: ${decision.taskId}`,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </p>
+              )}
+              {seenReceipts.length > 0 && (
+                <ul className="list-disc pl-4">
                   {seenReceipts.map((r) => (
                     <li key={r.label}>
                       <code>
@@ -873,9 +892,9 @@ export function DecisionCard({
                     </li>
                   ))}
                 </ul>
-              </div>
-            )}
-          </div>
+              )}
+            </div>
+          </details>
         </div>
       </details>
 

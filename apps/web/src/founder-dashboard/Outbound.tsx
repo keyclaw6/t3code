@@ -7,7 +7,15 @@ import { Sheet, SheetHeader, SheetPopup, SheetTitle } from "~/components/ui/shee
 import { Switch } from "~/components/ui/switch";
 import type { Workspace } from "./Dashboard";
 import { category, images, isAutonomous, type Outbound } from "./records";
-import { card, muted, OpenThread, ThreadReply, Visual, type Thread } from "./shared";
+import {
+  card,
+  FounderMarkdown,
+  muted,
+  OpenThread,
+  ThreadReply,
+  Visual,
+  type Thread,
+} from "./shared";
 import { OPERATIONS, OUTBOUND } from "./workspace";
 
 type Entry = { row: Outbound; space: Workspace; thread: Thread | undefined };
@@ -75,7 +83,7 @@ function RecordCard({ row, space, thread }: Entry) {
     <article className={card}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className={muted}>
-          {space.label} · {new Date(row.at).toLocaleString()}
+          {space.groupName} · {new Date(row.at).toLocaleString()}
         </div>
         <Badge variant={verified ? "success" : "secondary"}>{row.state}</Badge>
       </div>
@@ -89,12 +97,6 @@ function RecordCard({ row, space, thread }: Entry) {
               · <T>Autonomous</T>
             </>
           )}
-          {!verified && (
-            <>
-              {" "}
-              · <T>Not verified</T>
-            </>
-          )}
         </p>
       </div>
       {(row.from || row.to) && (
@@ -102,11 +104,21 @@ function RecordCard({ row, space, thread }: Entry) {
           {row.from} → {row.to}
         </p>
       )}
-      {row.body && <p className="whitespace-pre-wrap">{row.body}</p>}
+      {row.body && (
+        <FounderMarkdown
+          text={row.body}
+          cwd={space.project.workspaceRoot}
+          environmentId={space.project.environmentId}
+        />
+      )}
       {(before || after) && (
         <div className="grid gap-2 sm:grid-cols-2">
-          {before && <Visual project={space.project} path={before} label={gt`Before`} />}
-          {after && <Visual project={space.project} path={after} label={gt`After`} />}
+          {before && (
+            <Visual project={space.project} path={before} label={gt`Before`} caption={gt`Before`} />
+          )}
+          {after && (
+            <Visual project={space.project} path={after} label={gt`After`} caption={gt`After`} />
+          )}
         </div>
       )}
       {images(row).map((path) => (
@@ -192,27 +204,6 @@ export function OutboundFeed({
           <T>Autonomous only</T>
         </label>
       </div>
-      <div className={muted}>
-        {spaces.map(
-          ({ key, files, label }) =>
-            files &&
-            (files.outboundMissing || files.total > 0) && (
-              <p key={key}>
-                {label} ·{" "}
-                {files.outboundMissing && (
-                  <>
-                    <T>Not wired yet</T> · <code>{OUTBOUND}</code>{" "}
-                  </>
-                )}
-                {files.total > 0 && (
-                  <>
-                    <code>{OPERATIONS}</code> · {files.shown}/{files.total}
-                  </>
-                )}
-              </p>
-            ),
-        )}
-      </div>
       <div className="grid items-start gap-4 @3xl:grid-cols-2">
         {rows.map((entry) => (
           <RecordCard
@@ -223,12 +214,12 @@ export function OutboundFeed({
       </div>
       {!rows.length && (
         <p className={muted}>
-          <T>No matching records loaded.</T>
+          <T>No recent outbound activity recorded.</T>
         </p>
       )}
       {spaces.some(({ files }) => files && files.shown < files.total) && (
         <Button variant="outline" size="sm" onClick={more}>
-          <T>Load more operations</T>
+          <T>Show older activity</T>
         </Button>
       )}
     </section>

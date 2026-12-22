@@ -10,6 +10,7 @@ import { T, useGT } from "gt-react";
 import { ArrowUpRightIcon, GitCommitHorizontalIcon, SendIcon } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { useAssetUrlState } from "~/assets/assetUrls";
+import ChatMarkdown from "~/components/ChatMarkdown";
 import { ExpandedImageDialog } from "~/components/chat/ExpandedImageDialog";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
@@ -33,6 +34,29 @@ import type { Project } from "./scope";
 export type Thread = EnvironmentThreadShell;
 export const card = "min-w-0 space-y-3 rounded-xl border border-border bg-card p-4 wrap-anywhere";
 export const muted = "text-xs leading-relaxed text-muted-foreground";
+
+export function FounderMarkdown({
+  text,
+  cwd,
+  environmentId,
+  className,
+}: {
+  text: string;
+  cwd: string | undefined;
+  environmentId: EnvironmentId;
+  className?: string | undefined;
+}) {
+  return (
+    <ChatMarkdown
+      text={text}
+      cwd={cwd}
+      environmentId={environmentId}
+      lineBreaks
+      parseRawHtml={false}
+      className={className ? `text-sm leading-relaxed ${className}` : "text-sm leading-relaxed"}
+    />
+  );
+}
 
 export function OpenThread({ thread, title }: { thread: Thread; title?: string }) {
   const navigate = useNavigate();
@@ -226,11 +250,13 @@ export function Visual({
   project,
   path,
   label,
+  caption,
   onDigest,
 }: {
   project: Project;
   path: string;
   label: string;
+  caption?: string | undefined;
   onDigest?: ((path: string, blob: string | null) => void) | undefined;
 }) {
   const gt = useGT();
@@ -260,7 +286,7 @@ export function Visual({
     onDigest?.(path, digest);
   });
 
-  // Fetch local signed asset bytes once so the rendered pixels and reported Git blob SHA are identical bytes.
+  // Fetch local signed asset bytes once so rendered pixels and hidden Git blob SHA receipts are identical bytes.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches and hashes exact local workspace image bytes into a stable blob URL
   useEffect(() => {
     if (!rawUrl) return;
@@ -290,31 +316,23 @@ export function Visual({
   }, [rawUrl, local, remote]);
 
   const activeFetch = fetched && rawUrl && fetched.forUrl === rawUrl ? fetched : null;
-  const blobId = activeFetch?.blobId ?? null;
   const displayUrl = activeFetch?.objectUrl ?? rawUrl;
   return (
     <figure className="min-w-0 space-y-1">
-      <figcaption className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-        <span className="truncate">{label}</span>
-        {blobId ? (
-          <code className="text-2xs opacity-75">blob {blobId.slice(0, 8)}</code>
-        ) : rawUrl ? (
-          <span className="text-2xs opacity-75">
-            <T>unverified</T>
-          </span>
-        ) : null}
-      </figcaption>
+      {caption && (
+        <figcaption className="truncate text-xs text-muted-foreground">{caption}</figcaption>
+      )}
       {displayUrl && failed !== displayUrl ? (
         <>
           <button
             type="button"
             onClick={() => setOpen(true)}
             aria-label={gt`Zoom image`}
-            className="block h-48 w-full cursor-zoom-in overflow-hidden rounded-lg border border-border/60 bg-muted/40"
+            className="block h-52 w-full cursor-zoom-in overflow-hidden rounded-lg border border-border/60 bg-muted/40"
           >
             <img
               src={displayUrl}
-              alt={label}
+              alt={caption ?? label}
               loading="lazy"
               referrerPolicy="no-referrer"
               className="size-full object-contain"
@@ -323,14 +341,14 @@ export function Visual({
           </button>
           {open && (
             <ExpandedImageDialog
-              preview={{ images: [{ src: displayUrl, name: label }], index: 0 }}
+              preview={{ images: [{ src: displayUrl, name: caption ?? label }], index: 0 }}
               onClose={() => setOpen(false)}
             />
           )}
         </>
       ) : (
         <p className={muted}>
-          {local && asset._tag === "Loading" ? gt`Loading…` : gt`Preview unavailable`} · {path}
+          {local && asset._tag === "Loading" ? gt`Loading image…` : gt`Image unavailable`}
         </p>
       )}
     </figure>
