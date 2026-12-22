@@ -1,52 +1,23 @@
-import { AuthFilesystemWriteScope } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
-import { HandIcon, PauseIcon } from "lucide-react";
+import { HandIcon } from "lucide-react";
 import { useState } from "react";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import { Sheet, SheetHeader, SheetPopup, SheetTitle } from "~/components/ui/sheet";
 import { Switch } from "~/components/ui/switch";
-import { projectEnvironment } from "~/state/projects";
-import { useEnvironmentScope } from "~/state/session";
-import { useAtomCommand } from "~/state/use-atom-command";
 import type { Workspace } from "./Dashboard";
-import { category, images, isAutonomous, requestHold, type Outbound } from "./records";
+import { category, images, isAutonomous, type Outbound } from "./records";
 import { card, muted, OpenThread, ThreadReply, Visual, type Thread } from "./shared";
-import { HOLDS, OPERATIONS, OUTBOUND, read } from "./workspace";
+import { OPERATIONS, OUTBOUND } from "./workspace";
 
 type Entry = { row: Outbound; space: Workspace; thread: Thread | undefined };
 
 function BreakIn({ row, space, thread }: Entry) {
-  const { project } = space;
-  const { environmentId, workspaceRoot } = project;
-  const writable = useEnvironmentScope(environmentId, AuthFilesystemWriteScope);
-  const write = useAtomCommand(projectEnvironment.writeFile);
   const gt = useGT();
-  const [status, setStatus] = useState<"idle" | "saving" | "requested" | "existing" | "failed">(
-    "idle",
-  );
-  async function pause() {
-    setStatus("saving");
-    try {
-      const current = await read(project, HOLDS);
-      const contents = requestHold(current, row, new Date().toISOString());
-      if (contents === null) {
-        setStatus("existing");
-        return;
-      }
-      const result = await write({
-        environmentId,
-        input: { cwd: workspaceRoot, relativePath: HOLDS, contents },
-      });
-      setStatus(
-        result._tag === "Success" && (await read(project, HOLDS)) === contents
-          ? "requested"
-          : "failed",
-      );
-    } catch {
-      setStatus("failed");
-    }
-  }
+  const stopChoices = row.lane
+    ? [gt`Pause this lane until I confirm.`, gt`Keep this item, stop follow-ups on this lane.`]
+    : [gt`Stop and wait for my review.`];
+
   return (
     <SheetPopup>
       <SheetHeader>
@@ -60,6 +31,7 @@ function BreakIn({ row, space, thread }: Entry) {
             {space.label} · {row.ref}
           </p>
           <h3 className="font-semibold">{row.title ?? row.subject ?? row.type}</h3>
+          {row.lane && <p className={muted}>{row.lane}</p>}
         </div>
         {thread ? (
           <>
@@ -67,43 +39,26 @@ function BreakIn({ row, space, thread }: Entry) {
               <span className={muted}>{thread.title}</span>
               <OpenThread thread={thread} />
             </div>
-            <ThreadReply thread={thread} context={row.ref} />
+            <p className={muted}>
+              <T>
+                Send a steering or stop note directly to the owning thread. It does not recall
+                anything already delivered externally.
+              </T>
+            </p>
+            <ThreadReply
+              thread={thread}
+              context={`Break In · ${row.ref}${row.lane ? ` (lane: ${row.lane})` : ""}`}
+              choices={stopChoices}
+            />
           </>
         ) : (
           <p className={muted}>
-            <T>No matching live thread in this workspace.</T>
-          </p>
-        )}
-        <div className="space-y-2 border-t pt-4">
-          <h3 className="font-medium">{row.lane || gt`No lane recorded`}</h3>
-          <p className={muted}>
             <T>
-              A hold requests a stop. It does not cancel work or recall anything already sent.
-              Confirm with the owner.
+              No matching live thread in this workspace. Open the company lead thread to pause this
+              lane.
             </T>
           </p>
-          <code className="block text-xs">{HOLDS}</code>
-          <Button
-            size="sm"
-            variant="destructive-outline"
-            disabled={!row.lane || !writable || status !== "idle"}
-            onClick={() => void pause()}
-          >
-            <PauseIcon />
-            <T>Pause lane</T>
-          </Button>
-          <p role="status">
-            {!row.lane || !writable
-              ? gt`Ask the owner to record the hold in the workspace.`
-              : status === "requested"
-                ? gt`Hold recorded. Awaiting acknowledgement.`
-                : status === "existing"
-                  ? gt`A hold already exists for this lane.`
-                  : status === "failed"
-                    ? gt`Could not verify the hold. Check the file before retrying.`
-                    : null}
-          </p>
-        </div>
+        )}
       </div>
     </SheetPopup>
   );
@@ -216,7 +171,7 @@ export function OutboundFeed({
     )
     .toSorted((a, b) => Date.parse(b.row.at) - Date.parse(a.row.at));
   return (
-    <>
+    <section className="space-y-4">
       <h2 className="text-xl font-semibold tracking-tight">
         <T>Everything leaving the company</T>
       </h2>
@@ -276,6 +231,6 @@ export function OutboundFeed({
           <T>Load more operations</T>
         </Button>
       )}
-    </>
+    </section>
   );
 }

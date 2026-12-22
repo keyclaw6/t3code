@@ -96,21 +96,29 @@ the dashboard does not install collectors, write approvals into the repo or
 modify authority. A thread response is delivery to T3, not proof of board
 authorization, execution, or delivery to a customer.
 
-| Source                         | Accepted data                                                                                                                                                                                                                                                  |
-| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `board/pending/*.json`         | `ref`, a `question`, `title`, `material` or `work`; optional `body`, `version`, `choices` (strings), `kind: "errand"`, `urgent`, `deadline`, images and thread binding. Only open/pending/waiting records or records without a status.                         |
-| `board/outbound.jsonl`         | One object per line: `type`, `ref`, `at` (timestamp), `lane`, `state`. Last line per ref wins. Optional `receipt`, `title`, `subject`, `from`, `to`, `body`, `autonomous: true` or `mode: "autonomous"`. A verified badge requires a receipt.                  |
-| `state/operations/*.json`      | Existing operations.py `id`, `target`, `updated_at`, `status`, optional provider result, log ID, authorization, fingerprint and history. No invented message body, thread, lane or autonomy.                                                                   |
-| `board/metrics.json`           | Array or `{ "metrics": [...] }`. Each reading has `label` and numeric `value`; optional `unit`, `previous`, `quality`, `asOf` and `source`. Separate definition and reading rows (also JSON lines) join on `id` inside one file only. No cross-company totals. |
-| `lead/PLAN.md`, `AUTHORITY.md` | Actual second-level plan headings, including any pivot log; the ClickUp business-plan pointer is a link, not a fetched plan. The map shows the root policy's named bullets and graduation language. Open either file to inspect the source.                    |
-| `board/holds.json`             | The only workspace write: append `{ lane, state: "requested", ref, at }` to `{ "holds": [...] }`. Preserve other fields; refuse unknown formats and duplicate active holds. Read back before reporting success.                                                |
+| Source                         | Accepted data                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `decisions/*.md`               | v2 fenced ` ```json decision ` block (status, version/presented/prepared, origin, quick, urgent, lane, reversibility, readyAt, publishAt, task, commit, preview, copy, images, choices, items) plus Layer 0 body, `## Depth 1`, `## Depth 2`; also parses legacy Klarkladde bullet-header decision records safely without confusing unsent replacement drafts for open asks. Reads newest 60 files per checkout. |
+| `lead/NON-GOALS.md`            | Second-level non-goal entries (`## <title>` with `Said`, `Decision`, `Review by`). Shown in the Plan tab.                                                                                                                                                                                                                                                                                                        |
+| `lead/missions/*.md`           | Active mission cards (`# <title>`, status, owner, optional thread binding, `## Outcome`, `## Now`, `## Next`). Shown in the Plan tab.                                                                                                                                                                                                                                                                            |
+| `board/pending/*.json`         | Legacy pending records: `ref`, a `question`, `title`, `material` or `work`; optional `body`, `version`, `choices` (strings), `kind: "errand"`, `urgent`, `deadline`, images and thread binding. Only open/pending/waiting records or records without a status.                                                                                                                                                   |
+| `board/outbound.jsonl`         | One object per line: `type`, `ref`, `at` (timestamp), `lane`, `state`. Last line per ref wins. Optional `receipt`, `title`, `subject`, `from`, `to`, `body`, `autonomous: true` or `mode: "autonomous"`. A verified badge requires a receipt.                                                                                                                                                                    |
+| `state/operations/*.json`      | Existing operations.py `id`, `target`, `updated_at`, `status`, optional provider result, log ID, authorization, fingerprint and history. No invented message body, thread, lane or autonomy.                                                                                                                                                                                                                     |
+| `board/metrics.json`           | Array or `{ "metrics": [...] }`. Each reading has `label` and numeric `value`; optional `unit`, `previous`, `quality`, `asOf` and `source`. Separate definition and reading rows (also JSON lines) join on `id` inside one file only. No cross-company totals.                                                                                                                                                   |
+| `lead/PLAN.md`, `AUTHORITY.md` | Actual second-level plan headings, including any pivot log; the ClickUp business-plan pointer is a link, not a fetched plan. `AUTHORITY.md` also supplies board member attribution and any `## Timed auto-approve lanes` table (lines inside code fences ignored).                                                                                                                                               |
 
 Bind a row with `origin: { environmentId, projectId, threadId }` or a local
 `threadId` / `thread`. Missing, mismatched and unavailable thread bindings
-never fall back to another project. Images use `image`, `images`, or
-`assets.image`; comparisons use `assets.before` and `assets.after` or top-level
-`before` and `after`. Use relative raster paths or HTTPS image URLs. Private
-Git/Drive handles are not credentials or resolvable URLs.
+never fall back to another project. Decision replies are **prefill -> explicit Send**
+(never 1-click blind dispatch), support native T3 voice dictation, attach Git SHA-1
+`Seen: <path>@<blob>` receipts for the exact fetched image and copy-section bytes shown,
+and render pinned 40-char `commit` SHAs via stock `reviewEnvironment.diffPreview`
+("Single-commit diff (vs first parent)"). Live timers read `scheduledTasks.subscribe`
+and **Stop timer** only disables verified dedicated one-time (`once`) tasks bound to the
+decision's thread while sending a contextual stop message to the thread (no Resume button).
+Multi-checkout decision copies merge using live VCS provenance (`isDefaultRef`,
+`hasWorkingTreeChanges`, `aheadCount`, `behindCount`) and surface conflicts instead of guessing.
+The dashboard performs **zero workspace file writes**.
 
 Stock directory listings have no modification times. To avoid thousands of
 round trips on entry, the first page reads 24 records per checkout, four at a
@@ -118,11 +126,9 @@ time. Newly seen files take priority, then dates in names. **Load more operation
 adds 48. Loaded cards sort by the timestamps inside the records. The partial
 history notice matters: this is not a complete audit until all pages are loaded.
 
-**Pause lane** requests a hold; it does not stop a running provider or revoke a
-send. The lane owner must acknowledge it and set its state to `released` to
-resume. Ask the owner directly if there is no lane or write grant. Stock
-`writeFile` replaces the whole file without compare-and-swap. Use one writer
-at a time; don't edit holds concurrently.
+**Stop lane** in History sends a thread message to the lane's originating thread
+(or tells you to ask the lane owner directly when no thread is bound); it never
+writes `board/holds.json` or mutates workspace files.
 
 ## Attach to a new release
 

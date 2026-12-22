@@ -1,6 +1,28 @@
-import { EnvironmentId, ProjectId, RunId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ProjectId,
+  RunId,
+  RuntimeRequestId,
+  ScheduledTaskId,
+  ThreadId,
+  type ScheduledTask,
+} from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 import { questionCommand } from "./answers";
+import {
+  canDisableScheduledTask,
+  evaluateLiveTimer,
+  extractCopySection,
+  formatDecisionReply,
+  gitTextBlobId,
+  mergeDecisionCopies,
+  parseBoardMembers,
+  parseDecisionFile,
+  parseMissionFile,
+  parseNonGoals,
+  parseStrictInstant,
+  parseTimedLanes,
+} from "./decisions";
 import {
   category,
   isAutonomous,
@@ -13,7 +35,9 @@ import {
   requestHold,
 } from "./records";
 import {
+  decisionPage,
   mergeCompanyOverviews,
+  mergeDecisions,
   mergeOutboundRows,
   mergePendingItems,
   operationPage,
@@ -429,5 +453,377 @@ describe("live threads", () => {
       2,
     );
     expect(steadyRefresh.toFetch).toEqual([freshC, freshB]);
+  });
+});
+
+describe("v2 decisions, live timers, blob receipts & provenance merge", () => {
+  const envAsus = EnvironmentId.make("asus");
+  const envOmarchy = EnvironmentId.make("omarchy");
+  const projId = ProjectId.make("klarkladde");
+
+  function makeOnceTask(overrides: Partial<ScheduledTask> = {}): ScheduledTask {
+    return {
+      id: ScheduledTaskId.make("task-post-1"),
+      title: "Release LinkedIn post",
+      prompt: "Verify and post",
+      projectId: projId,
+      threadId: ThreadId.make("thread-1"),
+      schedule: { type: "once", runAt: "2026-12-24T10:00:00+01:00" },
+      enabled: true,
+      nextRunAt: "2026-12-24T10:00:00+01:00",
+      lastRunAt: null,
+      lastRunStatus: "never",
+      lastRunInProgress: false,
+      lastRunThreadId: null,
+      lastRunError: null,
+      createdAt: "2026-12-22T09:00:00+01:00",
+      updatedAt: "2026-12-22T09:00:00+01:00",
+      ...overrides,
+    } as unknown as ScheduledTask;
+  }
+
+  it("parses v2 fenced json decision blocks cleanly and rejects duplicate keys and invalid dates", () => {
+    const valid = parseDecisionFile(
+      "decisions/2026-12-22-post-1.md",
+      [
+        "# Publish LinkedIn intro post",
+        "",
+        "```json decision",
+        JSON.stringify({
+          schema: 2,
+          id: "2026-12-22-post-1",
+          status: "waiting",
+          presented: 2,
+          quick: true,
+          lane: "linkedin-posts",
+          reversibility: "reversible",
+          readyAt: "2026-12-22T09:00:00+01:00",
+          publishAt: "2026-12-24T10:00:00+01:00",
+          task: "task-post-1",
+          commit: "0123456789abcdef0123456789abcdef01234567",
+          origin: { environmentId: "asus", threadId: "thread-1" },
+          copy: { path: "queue/post.md", heading: "Text (v2, DA)" },
+          images: ["assets/card.png"],
+          choices: ["OK", "No"],
+        }),
+        "```",
+        "",
+        "Publish the Danish launch card on Thursday morning?",
+        "",
+        "## Depth 1: Why",
+        "Matches Q4 voice.",
+        "",
+        "## Depth 10: Unrelated appendix",
+        "Must not collide with Depth 1.",
+        "",
+        "## Depth 2: Evidence",
+        "Precedent: approved dark-slate layout on 18 Dec.",
+      ].join("\n"),
+    );
+
+    expect(valid.parseError).toBeNull();
+    expect(valid.state).toBe("waiting");
+    expect(valid.version).toBe(2);
+    expect(valid.quick).toBe(true);
+    expect(valid.quickReplyAllowed).toBe(true);
+    expect(valid.why).toBe("Matches Q4 voice.");
+    expect(valid.evidence).toContain("Precedent");
+    expect(valid.copies).toEqual([{ path: "queue/post.md", heading: "Text (v2, DA)" }]);
+    expect(valid.images).toEqual(["assets/card.png"]);
+    expect(valid.warnings).toEqual([]);
+
+    const dupKeys = parseDecisionFile(
+      "decisions/dup.md",
+      '# Dup\n\n```json decision\n{"status":"waiting","status":"approved"}\n```\n',
+    );
+    expect(dupKeys.parseError).toMatch(/Duplicate JSON key/i);
+    expect(dupKeys.quickReplyAllowed).toBe(false);
+
+    expect(Number.isNaN(parseStrictInstant("2026-02-30T10:00:00Z"))).toBe(true);
+    expect(Number.isNaN(parseStrictInstant("2026-12-22T10:00:00+00:60"))).toBe(true);
+    expect(Number.isNaN(parseStrictInstant("2026-12-22T10:00:00"))).toBe(true);
+    expect(Number.isFinite(parseStrictInstant("2026-12-22T10:00:00+01:00"))).toBe(true);
+  });
+
+  it("handles legacy Klarkladde presented-vs-prepared split without presenting unsent v3 as waiting", () => {
+    const legacy = parseDecisionFile(
+      "decisions/2026-12-03-linkedin-page.md",
+      [
+        "# LinkedIn page & first post",
+        "",
+        "- **Status:** Waiting for Kristian (version 2 shown on Messenger; version 3 prepared, unsent)",
+        "- **Covers:** Page setup and first post",
+        "",
+        "## Brief history",
+        "",
+        "### Version 3 (prepared, unsent)",
+        "**Short version:**",
+        "> New unsent v3 copy with `assets/v3.png`.",
+        "",
+        "### Version 2 (shown to Kristian)",
+        "**Short version:**",
+        "> Old shown v2 ask with `assets/v2.png`.",
+        "> **Svar:** »OK« eller »Nej«",
+        "Sent: 15 Dec 2026",
+      ].join("\n"),
+    );
+
+    expect(legacy.state).toBe("waiting");
+    expect(legacy.version).toBe(2);
+    expect(legacy.draft?.version).toBe(3);
+    expect(legacy.asks[0]?.text).toContain("Old shown v2 ask");
+    expect(legacy.images).toEqual(["assets/v2.png"]);
+    expect(legacy.quickReplyAllowed).toBe(false);
+  });
+
+  it("classifies legacy human-only errands and prevents quick reply", () => {
+    const errand = parseDecisionFile(
+      "decisions/2026-12-10-billing.md",
+      [
+        "# Billing card setup",
+        "- **Status:** Waiting — needs Kristian to confirm MitID in browser",
+      ].join("\n"),
+    );
+    expect(errand.kind).toBe("errand");
+    expect(errand.state).toBe("waiting");
+    expect(errand.quickReplyAllowed).toBe(false);
+  });
+
+  it("extracts exact copy sections and computes deterministic Git SHA-1 blob IDs", async () => {
+    const file = [
+      "# Post queue",
+      "",
+      "## Text (v2, DA)",
+      "> Line one",
+      "> Line two",
+      "",
+      "## Text (v3, DA)",
+      "Draft three",
+    ].join("\n");
+    const section = extractCopySection(file, "Text (v2, DA)");
+    expect(section).toBe("Line one\nLine two\n");
+    const blob = await gitTextBlobId(section!);
+    expect(blob).toMatch(/^[0-9a-f]{40}$/);
+    // Duplicate heading must return null so UI refuses quick reply
+    expect(extractCopySection(`${file}\n## Text (v2, DA)\nDuplicate`, "Text (v2, DA)")).toBeNull();
+    expect(extractCopySection(file, "Missing")).toBeNull();
+  });
+
+  it("parses timed lanes strictly outside code fences and rejects duplicate lanes", () => {
+    const auth = [
+      "# Company — Authority",
+      "- **The board** here is Kristian Bilstrup and Søren Lund Pedersen.",
+      "## Timed auto-approve lanes",
+      "```markdown",
+      "- `fake-example` | min 1h | reversible | Must be ignored inside fence",
+      "```",
+      "- `linkedin-posts` | min 24h | reversible | Organic LinkedIn posts",
+      "- `dup-lane` | min 12h | reversible | First",
+      "- `dup-lane` | min 48h | reversible | Conflicting duplicate",
+    ].join("\n");
+
+    const lanes = parseTimedLanes(auth);
+    expect([...lanes.keys()]).toEqual(["linkedin-posts"]);
+    expect(lanes.get("linkedin-posts")).toEqual({
+      lane: "linkedin-posts",
+      minHours: 24,
+      maxReversibility: "reversible",
+      covers: "Organic LinkedIn posts",
+    });
+    expect(parseBoardMembers(auth)).toEqual(["Kristian Bilstrup", "Søren Lund Pedersen"]);
+  });
+
+  it("evaluates live timers accurately and refuses to disable recurring or mismatched tasks", () => {
+    const authority = [
+      "## Timed auto-approve lanes",
+      "- `linkedin-posts` | min 24h | reversible | Organic posts",
+    ].join("\n");
+    const decision = parseDecisionFile(
+      "decisions/2026-12-22-post-1.md",
+      [
+        "# Post 1",
+        "```json decision",
+        JSON.stringify({
+          schema: 2,
+          status: "waiting",
+          lane: "linkedin-posts",
+          reversibility: "reversible",
+          readyAt: "2026-12-22T09:00:00+01:00",
+          publishAt: "2026-12-24T10:00:00+01:00",
+          task: "task-post-1",
+          origin: { environmentId: "asus", threadId: "thread-1" },
+        }),
+        "```",
+        "Post?",
+      ].join("\n"),
+    );
+
+    const now = Date.parse("2026-12-22T12:00:00+01:00");
+    const task = makeOnceTask();
+
+    // No timed lanes in AUTHORITY.md -> always Requires your OK
+    expect(
+      evaluateLiveTimer(decision, "# Authority\nNo timed lanes.", task, null, now),
+    ).toMatchObject({ kind: "requires_ok", reason: "lane_not_authorized" });
+
+    // Authorized lane + matching live once task -> eligible_armed
+    expect(evaluateLiveTimer(decision, authority, task, null, now).kind).toBe("eligible_armed");
+    expect(canDisableScheduledTask(decision, task)).toBe(true);
+
+    // Offline host -> fail-closed host_offline
+    expect(evaluateLiveTimer(decision, authority, undefined, { host: "asus" }, now)).toMatchObject({
+      kind: "host_offline",
+      host: "asus",
+    });
+
+    // Recurring cron task must NEVER be treated as eligible or stoppable
+    const cronTask = makeOnceTask({
+      schedule: { type: "cron", expression: "0 9 * * *", timezone: "Europe/Copenhagen" } as never,
+    });
+    expect(evaluateLiveTimer(decision, authority, cronTask, null, now).kind).toBe("mismatch");
+    expect(canDisableScheduledTask(decision, cronTask)).toBe(false);
+
+    // Wrong thread must NEVER be stoppable
+    const wrongThread = makeOnceTask({ threadId: ThreadId.make("other-thread") });
+    expect(evaluateLiveTimer(decision, authority, wrongThread, null, now).kind).toBe("mismatch");
+    expect(canDisableScheduledTask(decision, wrongThread)).toBe(false);
+  });
+
+  it("merges multi-checkout decision copies by VCS provenance and surfaces real conflicts", () => {
+    const cleanCurrent = {
+      onDefault: true,
+      dirty: false,
+      ahead: 0,
+      behind: 0,
+      headSha: "aaa",
+      refName: "main",
+      hasUpstream: true,
+    };
+    const cleanBehind = { ...cleanCurrent, behind: 2, headSha: "bbb" };
+    const dirtyAhead = { ...cleanCurrent, dirty: true, ahead: 1 };
+
+    // Identical copies collapse cleanly
+    const same = mergeDecisionCopies([
+      { env: "asus", text: "v2", vcs: cleanCurrent, meta: "asus" },
+      { env: "omarchy", text: "v2", vcs: cleanBehind, meta: "omarchy" },
+    ]);
+    expect(same).toMatchObject({ kind: "one", stale: [] });
+
+    // Clean behind-default yields to clean current-default with explicit stale badge
+    const stale = mergeDecisionCopies([
+      { env: "asus", text: "v2", vcs: cleanCurrent, meta: "asus" },
+      { env: "omarchy", text: "v1", vcs: cleanBehind, meta: "omarchy" },
+    ]);
+    expect(stale).toMatchObject({
+      kind: "one",
+      use: { env: "asus" },
+      stale: [{ env: "omarchy", behind: 2 }],
+    });
+
+    // Dirty or ahead divergence MUST surface as conflict (never silently pick one!)
+    const conflict = mergeDecisionCopies([
+      { env: "asus", text: "v2", vcs: cleanCurrent, meta: "asus" },
+      { env: "omarchy", text: "v1-edit", vcs: dirtyAhead, meta: "omarchy" },
+    ]);
+    expect(conflict.kind).toBe("conflict");
+
+    // End-to-end mergeDecisions & decisionPage check
+    expect(decisionPage(["decisions/2026-12-01-a.md", "decisions/2026-12-22-b.md"], 1)).toEqual([
+      "decisions/2026-12-22-b.md",
+    ]);
+
+    const dNew = parseDecisionFile(
+      "decisions/2026-12-22-x.md",
+      '# X\n```json decision\n{"status":"waiting","version":2}\n```\nGo?',
+    );
+    const dOld = parseDecisionFile(
+      "decisions/2026-12-22-x.md",
+      '# X\n```json decision\n{"status":"waiting","version":1}\n```\nOld?',
+    );
+    const merged = mergeDecisions([
+      {
+        groupKey: "g",
+        groupName: "Klarkladde",
+        project: {
+          id: projId,
+          environmentId: envAsus,
+          workspaceRoot: "/a",
+          environmentLabel: "asus",
+        },
+        threads: [],
+        vcs: cleanCurrent,
+        files: { authority: "# Klarkladde — Authority", decisions: [dNew] },
+      },
+      {
+        groupKey: "g",
+        groupName: "Klarkladde",
+        project: {
+          id: projId,
+          environmentId: envOmarchy,
+          workspaceRoot: "/o",
+          environmentLabel: "omarchy",
+        },
+        threads: [],
+        vcs: cleanBehind,
+        files: { authority: "# Klarkladde — Authority", decisions: [dOld] },
+      },
+    ]);
+    expect(merged).toHaveLength(1);
+    expect(merged[0]!.decision.version).toBe(2);
+    expect(merged[0]!.stale).toEqual([{ env: "omarchy", behind: 2 }]);
+    expect(merged[0]!.conflict).toBeNull();
+  });
+
+  it("formats attributed Hindsight-friendly replies with Seen receipts, non-goals, and missions", () => {
+    const reply = formatDecisionReply({
+      actor: "Kristian Bilstrup",
+      company: "Klarkladde",
+      decision: {
+        id: "2026-12-22-post-1",
+        title: "Launch card",
+        version: 2,
+        commit: "0123456789abcdef0123456789abcdef01234567",
+      },
+      answer: "No",
+      reason: "Too flashy for Danish B2B",
+      suggestNonGoal: true,
+      seen: [
+        { label: "queue/post.md#Text (v2, DA)", blob: "abcdef1234567890" },
+        { label: "assets/card.png", blob: null },
+      ],
+    });
+    expect(reply).toContain(
+      'Kristian Bilstrup answered "Launch card" (Klarkladde · 2026-12-22-post-1, version 2): No',
+    );
+    expect(reply).toContain("Reason: Too flashy for Danish B2B");
+    expect(reply).toContain("lead/NON-GOALS.md");
+    expect(reply).toContain("Seen: queue/post.md#Text (v2, DA)@abcdef1234567890");
+    expect(reply).toContain("Seen: assets/card.png (unverified)");
+
+    const nonGoals = parseNonGoals(
+      "# Standing Non-Goals\n\n## No stock AI gradients\n- **Said:** Keep visuals grounded.\n- **Decision:** 2026-12-22-post-1\n- **Review by:** 2027-03-01\n",
+    );
+    expect(nonGoals).toEqual([
+      expect.objectContaining({
+        title: "No stock AI gradients",
+        said: "Keep visuals grounded.",
+        decision: "2026-12-22-post-1",
+        reviewBy: "2027-03-01",
+      }),
+    ]);
+
+    const mission = parseMissionFile(
+      "lead/missions/q1-growth.md",
+      "# Q1 LinkedIn Growth\n- **Status:** active\n- **Owner:** marketing\n\n## Outcome\nFirst 50 qualified signups\n\n## Now\nTesting 3 post formats\n\n## Next\nPick winning angle\n",
+    );
+    expect(mission).toMatchObject({
+      slug: "q1-growth",
+      title: "Q1 LinkedIn Growth",
+      status: "active",
+      owner: "marketing",
+      outcome: "First 50 qualified signups",
+      now: "Testing 3 post formats",
+      next: "Pick winning angle",
+    });
   });
 });

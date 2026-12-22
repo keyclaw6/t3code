@@ -3,6 +3,17 @@ import type {
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/models";
 import type { EnvironmentId } from "@t3tools/contracts";
+import {
+  mergeDecisionCopies,
+  parseBoardMembers,
+  parseTimedLanes,
+  type CheckoutVcsFacts,
+  type DecisionOrigin,
+  type MissionEntry,
+  type NonGoalEntry,
+  type ParsedDecision,
+  type TimedLane,
+} from "./decisions";
 import type { Metric, Outbound, Pending } from "./records";
 
 export const COMPANY = "founder.company";
@@ -49,6 +60,17 @@ export function originThread<T extends Owner & { id: string }>(
   return threads.find((thread) => thread.id === id && belongsTo(thread, project));
 }
 
+function decisionOriginThread<T extends Owner & { id: string }>(
+  origin: DecisionOrigin | null | undefined,
+  project: Project,
+  threads: readonly T[],
+): T | undefined {
+  if (!origin?.threadId) return undefined;
+  if (origin.environmentId && origin.environmentId !== project.environmentId) return undefined;
+  if (origin.projectId && origin.projectId !== project.id) return undefined;
+  return threads.find((thread) => thread.id === origin.threadId && belongsTo(thread, project));
+}
+
 export function sinceLastVisit(
   previous: number | null,
   threads: readonly Pick<EnvironmentThreadShell, "latestRun">[],
@@ -79,6 +101,16 @@ export function operationPage(
   return paths
     .map((path) => ({ path, rank: priority(path) }))
     .sort((a, b) => b.rank.localeCompare(a.rank) || b.path.localeCompare(a.path))
+    .slice(0, limit)
+    .map(({ path }) => path);
+}
+
+export function decisionPage(paths: readonly string[], limit: number) {
+  const dateOf = (path: string) =>
+    path.match(/20\d\d-?[01]\d-?[0-3]\d/)?.[0]?.replaceAll("-", "") ?? "";
+  return paths
+    .map((path) => ({ path, date: dateOf(path) }))
+    .sort((a, b) => b.date.localeCompare(a.date) || b.path.localeCompare(a.path))
     .slice(0, limit)
     .map(({ path }) => path);
 }
@@ -120,6 +152,134 @@ function groupThread<
     if (match) return { space: member, thread: match };
   }
   return undefined;
+}
+
+function groupDecisionThread<
+  TSpace extends {
+    readonly project: Project;
+    readonly threads: readonly (Owner & { id: string })[];
+  },
+>(origin: DecisionOrigin | null | undefined, members: readonly TSpace[]) {
+  if (!origin) return undefined;
+  for (const member of members) {
+    const match = decisionOriginThread(origin, member.project, member.threads) as
+      | TSpace["threads"][number]
+      | undefined;
+    if (match) return { space: member, thread: match };
+  }
+  return undefined;
+}
+
+export interface MergedDecisionConflictCopy<TSpace> {
+  readonly env: string;
+  readonly space: TSpace;
+  readonly decision: ParsedDecision;
+  readonly vcs: CheckoutVcsFacts | null;
+}
+
+export interface MergedDecisionEntry<
+  TSpace extends { readonly threads: readonly (Owner & { id: string })[] },
+> {
+  readonly groupKey: string;
+  readonly companyName: string;
+  readonly space: TSpace;
+  readonly members: readonly TSpace[];
+  readonly decision: ParsedDecision;
+  readonly thread: TSpace["threads"][number] | undefined;
+  readonly authority: string | null | undefined;
+  readonly stale: readonly { readonly env: string; readonly behind: number }[];
+  readonly conflict: readonly MergedDecisionConflictCopy<TSpace>[] | null;
+}
+
+export function mergeDecisions<
+  TSpace extends {
+    readonly groupKey: string;
+    readonly groupName: string;
+    readonly project: Project & { readonly environmentLabel?: string | null };
+    readonly threads: readonly (Owner & { id: string })[];
+    readonly vcs?: CheckoutVcsFacts | null | undefined;
+    readonly files:
+      | {
+          readonly authority: string | null | undefined;
+          readonly decisions: readonly ParsedDecision[];
+        }
+      | null
+      | undefined;
+  },
+>(spaces: readonly TSpace[]): MergedDecisionEntry<TSpace>[] {
+  const byGroup = groupBySpace(spaces);
+  const out: MergedDecisionEntry<TSpace>[] = [];
+
+  for (const [groupKey, members] of byGroup) {
+    const authority =
+      members.find((m) => typeof m.files?.authority === "string")?.files?.authority ??
+      (members.every((m) => m.files?.authority === null) ? null : undefined);
+    const companyName = /^# (.+?) — /m.exec(authority ?? "")?.[1] ?? members[0]!.groupName;
+
+    const byId = new Map<
+      string,
+      { readonly space: TSpace; readonly decision: ParsedDecision; readonly env: string }[]
+    >();
+    for (const member of members) {
+      const env = member.project.environmentLabel ?? member.project.environmentId;
+      for (const decision of member.files?.decisions ?? []) {
+        const list = byId.get(decision.id);
+        if (list) list.push({ space: member, decision, env });
+        else byId.set(decision.id, [{ space: member, decision, env }]);
+      }
+    }
+
+    for (const items of byId.values()) {
+      const merged = mergeDecisionCopies(
+        items.map((item) => ({
+          env: item.env,
+          text: item.decision.raw,
+          vcs: item.space.vcs ?? null,
+          meta: item,
+        })),
+      );
+      if (merged.kind === "one") {
+        const chosen = merged.use.meta;
+        const localThread = decisionOriginThread(
+          chosen.decision.origin,
+          chosen.space.project,
+          chosen.space.threads,
+        ) as TSpace["threads"][number] | undefined;
+        const matched = localThread ?? groupDecisionThread(chosen.decision.origin, members)?.thread;
+        out.push({
+          groupKey,
+          companyName,
+          space: chosen.space,
+          members,
+          decision: chosen.decision,
+          thread: matched,
+          authority,
+          stale: merged.stale,
+          conflict: null,
+        });
+      } else {
+        const primary = merged.copies[0]!.meta;
+        const matched = groupDecisionThread(primary.decision.origin, members)?.thread;
+        out.push({
+          groupKey,
+          companyName,
+          space: primary.space,
+          members,
+          decision: primary.decision,
+          thread: matched,
+          authority,
+          stale: [],
+          conflict: merged.copies.map((c) => ({
+            env: c.env,
+            space: c.meta.space,
+            decision: c.meta.decision,
+            vcs: c.vcs,
+          })),
+        });
+      }
+    }
+  }
+  return out;
 }
 
 export function mergePendingItems<
@@ -228,6 +388,21 @@ export interface CompanyOverview {
   readonly metrics: readonly Metric[] | null | undefined;
 }
 
+export interface CompanyPlanSummary<
+  TSpace extends { readonly threads: readonly (Owner & { id: string; title: string })[] },
+> extends CompanyOverview {
+  readonly companyName: string;
+  readonly nonGoals: readonly NonGoalEntry[] | null | undefined;
+  readonly missions: readonly {
+    readonly mission: MissionEntry;
+    readonly thread: TSpace["threads"][number] | undefined;
+  }[];
+  readonly timedLanes: readonly TimedLane[];
+  readonly boardMembers: readonly string[];
+  readonly usesClickUpDecisions: boolean;
+  readonly leadThread: TSpace["threads"][number] | undefined;
+}
+
 function metricsFreshness(metrics: readonly Metric[]) {
   let latest = -Infinity;
   for (const item of metrics) {
@@ -288,4 +463,63 @@ export function mergeCompanyOverviews<
     result.push({ groupKey, label, authority, plan, metrics });
   }
   return result;
+}
+
+export function mergeCompanyPlans<
+  TSpace extends {
+    readonly groupKey: string;
+    readonly groupName: string;
+    readonly project: Project & { readonly environmentLabel?: string | null };
+    readonly threads: readonly (Owner & { id: string; title: string })[];
+    readonly files:
+      | {
+          readonly authority: string | null | undefined;
+          readonly plan: string | null | undefined;
+          readonly nonGoals: readonly NonGoalEntry[] | null | undefined;
+          readonly missions: readonly MissionEntry[];
+          readonly metrics: readonly Metric[] | null | undefined;
+        }
+      | null
+      | undefined;
+  },
+>(spaces: readonly TSpace[]): CompanyPlanSummary<TSpace>[] {
+  const base = mergeCompanyOverviews(spaces);
+  const byGroup = groupBySpace(spaces);
+  return base.map((overview) => {
+    const members = byGroup.get(overview.groupKey) ?? [];
+    const loaded = members.filter((s) => s.files != null);
+    const nonGoals =
+      loaded.find((s) => Array.isArray(s.files?.nonGoals))?.files?.nonGoals ??
+      (loaded.every((s) => s.files?.nonGoals === null) ? null : undefined);
+    const missionMap = new Map<
+      string,
+      { readonly mission: MissionEntry; readonly thread: TSpace["threads"][number] | undefined }
+    >();
+    for (const member of loaded) {
+      for (const mission of member.files?.missions ?? []) {
+        if (missionMap.has(mission.slug)) continue;
+        const thread = groupDecisionThread(mission.origin, members)?.thread;
+        missionMap.set(mission.slug, { mission, thread });
+      }
+    }
+    const timedLanes = [...parseTimedLanes(overview.authority).values()];
+    const boardMembers = parseBoardMembers(overview.authority);
+    const companyName =
+      /^# (.+?) — /m.exec(overview.authority ?? "")?.[1] ?? members[0]?.groupName ?? overview.label;
+    const usesClickUpDecisions = /canonical ClickUp task|ClickUp\s+`?[a-z0-9]{6,}/i.test(
+      overview.authority ?? "",
+    );
+    const allThreads = members.flatMap((m) => m.threads);
+    const leadThread = allThreads.find((t) => /\b(?:lead|ceo|board|wake-?up)\b/i.test(t.title));
+    return {
+      ...overview,
+      companyName,
+      nonGoals,
+      missions: [...missionMap.values()],
+      timedLanes,
+      boardMembers,
+      usesClickUpDecisions,
+      leadThread,
+    };
+  });
 }
