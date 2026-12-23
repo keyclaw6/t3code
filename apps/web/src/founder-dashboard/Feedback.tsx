@@ -101,13 +101,14 @@ export function Commentable({
       root?.removeEventListener("keyup", onRelease);
       document.removeEventListener("selectionchange", onChange);
       window.removeEventListener("scroll", hide, true);
+      setBubble(null);
     };
   }, [disabled]);
 
   return (
     <div ref={ref} className={className} data-commentable>
       {children}
-      {bubble && !disabled && (
+      {bubble && (
         <div className="fixed z-50 -translate-x-1/2" style={{ left: bubble.x, top: bubble.y }}>
           <Button
             size="sm"

@@ -114,7 +114,8 @@ export default function Dashboard() {
   const [answers, setAnswers] = useState<Readonly<Record<string, AnswerDraft>>>({});
   // What each open conversation ended on, by the run that ended it. Unknown until read.
   const [questions, setQuestions] = useState<Readonly<Record<string, string | null>>>({});
-  const [limit, setLimit] = useState(INITIAL_OPERATION_LIMIT);
+  // How far back each company's past is read, once he has asked for more.
+  const [limits, setLimits] = useState<Readonly<Record<string, number>>>({});
   const [refresh, setRefresh] = useState(0);
   const [probes, setProbes] = useState<Record<string, CompanyCoreProbe>>({});
   const [sources, setSources] = useState<Record<string, Files | null>>({});
@@ -450,7 +451,7 @@ export default function Dashboard() {
         <WorkspaceReader
           key={key}
           project={project}
-          limit={mine({ groupKey }) ? limit : INITIAL_OPERATION_LIMIT}
+          limit={limits[groupKey] ?? INITIAL_OPERATION_LIMIT}
           refresh={refresh}
           report={(files) => setSources((old) => ({ ...old, [key]: files }))}
         />
@@ -585,7 +586,17 @@ export default function Dashboard() {
                 showCompany={!focused}
                 now={now}
                 initialSearch={pastSearch}
-                onMore={() => setLimit((n) => n + 48)}
+                onMore={() =>
+                  setLimits((old) => ({
+                    ...old,
+                    ...Object.fromEntries(
+                      spaces.map(({ groupKey }) => [
+                        groupKey,
+                        (old[groupKey] ?? INITIAL_OPERATION_LIMIT) + 48,
+                      ]),
+                    ),
+                  }))
+                }
               />
             ) : (
               plans[0] && (

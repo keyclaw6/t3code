@@ -346,21 +346,23 @@ export function DecisionCard({
     if (decision.kind === "errand") return "other";
     return (["yes", "edit", "no"] as const)[choices.indexOf(option)] ?? "other";
   };
+  // Without the text in front of him, only a no, a change or his own words make sense.
+  const blocked = (option: string) =>
+    yesBlocked &&
+    !outdated &&
+    (kindOf(option) === "yes" || (kindOf(option) === "other" && missingCopy));
   // The question may have changed under a choice he already made. Then it is no longer his answer.
-  const choice = choices.includes(draft.choice) ? draft.choice : "";
+  const choice = choices.includes(draft.choice) && !blocked(draft.choice) ? draft.choice : "";
   const chosen = choice ? kindOf(choice) : null;
-  const answer = readAnswer({ ...draft, choice }, chosen, original);
+  const answer = readAnswer(
+    { ...draft, choice, editedText: original === null ? null : draft.editedText },
+    chosen,
+    original,
+  );
   const sending = draft.status === "sending";
   const actorReady = boardMembers.length <= 1 || Boolean(actor);
   const sendDisabled =
-    !targetThread ||
-    !canSend ||
-    !answer.text ||
-    answer.needsWords ||
-    // The text may have changed or gone missing while he was answering.
-    (yesBlocked && (chosen === "yes" || answer.hasRewrite)) ||
-    !actorReady ||
-    sending;
+    !targetThread || !canSend || !answer.text || answer.needsWords || !actorReady || sending;
 
   function write(change: Partial<AnswerDraft>) {
     onDraft({
@@ -484,6 +486,8 @@ export function DecisionCard({
         }
       : undefined;
 
+  const changed = edit !== undefined && edit.value.trim() !== original?.trim();
+
   return (
     <article
       className="@container min-w-0 rounded-xl border border-border bg-card wrap-anywhere"
@@ -579,8 +583,8 @@ export function DecisionCard({
 
       <Commentable
         className="grid gap-x-6 gap-y-5 px-5 pb-5 @2xl:grid-cols-[minmax(0,1fr)_17rem]"
+        disabled={!answerable || sending}
         onQuote={({ quote }) => {
-          if (!answerable) return;
           write({
             notes: [
               ...draft.notes,
@@ -771,7 +775,6 @@ export function DecisionCard({
                 )}
                 <div className="flex flex-wrap gap-2 @2xl:flex-col">
                   {choices.map((option) => {
-                    const kind = kindOf(option);
                     const selected = choice === option;
                     return (
                       <Button
@@ -779,9 +782,7 @@ export function DecisionCard({
                         size="multiline"
                         variant={selected ? "default" : "outline"}
                         aria-pressed={selected}
-                        disabled={
-                          yesBlocked && (kind === "yes" || (kind === "other" && missingCopy))
-                        }
+                        disabled={blocked(option)}
                         className="@2xl:w-full @2xl:justify-start"
                         onClick={() => choose(option)}
                       >
@@ -799,22 +800,24 @@ export function DecisionCard({
                   })}
                 </div>
 
-                {answer.canAskAgain && (
+                {(answer.canAskAgain || changed) && (
                   <div className="space-y-1.5 text-xs">
                     {edit && (
                       <p className="text-muted-foreground">
                         <T>Rewrite the text in the preview, or write below what should change.</T>
                       </p>
                     )}
-                    <label className="flex items-center gap-2">
-                      <input
-                        type="checkbox"
-                        checked={draft.showAgain}
-                        onChange={(event) => write({ showAgain: event.target.checked })}
-                      />
-                      <T>Show me again before it goes out</T>
-                    </label>
-                    {answer.hasRewrite && (
+                    {answer.canAskAgain && (
+                      <label className="flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={draft.showAgain}
+                          onChange={(event) => write({ showAgain: event.target.checked })}
+                        />
+                        <T>Show me again before it goes out</T>
+                      </label>
+                    )}
+                    {changed && (
                       <button
                         type="button"
                         className="text-muted-foreground underline underline-offset-2 hover:text-foreground"

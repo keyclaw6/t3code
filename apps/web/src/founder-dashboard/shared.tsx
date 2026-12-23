@@ -22,6 +22,7 @@ import {
   TextFieldSpeechControls,
   useTextFieldSpeech,
 } from "~/speech/useTextFieldSpeech";
+import { useThreadStatus } from "~/state/entities";
 import { useEnvironmentQuery } from "~/state/query";
 import { reviewEnvironment } from "~/state/review";
 import { useEnvironmentScope } from "~/state/session";
@@ -331,7 +332,7 @@ function useLastMessage(thread: Thread): string | null | undefined {
   // Until the detail holds the run that just ended, its last message is an older one.
   const { runs, messages } = detail?.projection ?? { runs: [], messages: [] };
   const latest = thread.latestRun?.runId;
-  const caughtUp = !latest || !runs.length || runs.some((run) => run.id === latest);
+  const caughtUp = !latest || runs.some((run) => run.id === latest && run.completedAt !== null);
   if (!detail || !caughtUp) return undefined;
   const last = messages.findLast((message) => message.role === "assistant" && message.text.trim());
   return last?.text.trim() ?? null;
@@ -369,11 +370,12 @@ export function OpenTurnReader({
   report: (question: string | null) => void;
 }) {
   const publish = useEffectEvent(report);
+  const live = useThreadStatus(scopeThreadRef(thread.environmentId, thread.id)) === "live";
   const text = useLastMessage(thread);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- lift a live thread's last question into the queue
   useEffect(() => {
-    if (text !== undefined) publish(text === null ? null : lastQuestion(text));
-  }, [text]);
+    if (live && text !== undefined) publish(text === null ? null : lastQuestion(text));
+  }, [live, text]);
   return null;
 }
 

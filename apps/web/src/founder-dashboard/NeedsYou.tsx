@@ -461,7 +461,7 @@ export function NeedsYou({
 
   // Until he picks one, the page shows the first. Once he writes, a new arrival must not replace it.
   const stayHere = () => {
-    if (selected === null && active) onSelect(active.key);
+    if (active && selected !== active.key) onSelect(active.key);
   };
   const textDraft = (key: string) => ({
     draft: answers[key]?.comment ?? "",

@@ -60,8 +60,12 @@ export const environmentThreadDetails = {
   pendingRequestsAtom: () => empty,
   threadAtom: Atom.family(({ threadId }: Any) => {
     const text = fixture.results[threadId];
+    const run = fixture.threads.find((t) => t.thread_id === threadId || t.id === threadId)?.run;
     return Atom.make({
-      projection: { runs: [], messages: text ? [{ id: "m", role: "assistant", text }] : [] },
+      projection: {
+        runs: run ? [run] : [],
+        messages: text ? [{ id: "m", role: "assistant", text }] : [],
+      },
     });
   }),
 };

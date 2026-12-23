@@ -89,7 +89,7 @@ export function parseBlockers(markdown: string | null | undefined): Blocker[] | 
     const text = raw.replace(/\s*\n\s*/g, " ").trim();
     const lead = /^\*\*(.+?)\*\*:?\s*(.*)$/.exec(text);
     if (!lead) return null;
-    const [detail = "", unblocks] = lead[2]!.split(/\s*\*{0,2}\bUnblocks:?\*{0,2}:?\s*/i);
+    const [detail = "", unblocks] = lead[2]!.split(/\s*\*{0,2}\bUnblocks(?::\*{0,2}|\*{0,2}:)\s*/i);
     blockers.push({
       title: plainDisplayText(lead[1]!).replace(/:$/, ""),
       detail: capitalize(plainDisplayText(detail)),
@@ -623,7 +623,7 @@ export function readAnswer(draft: AnswerDraft, kind: ChoiceKind | null, original
   const rewriting = draft.editedText !== null && kind !== "no" && kind !== "other";
   const text = draft.editedText?.trim() ?? "";
   const rewrite = rewriting && text && text !== original?.trim() ? text : null;
-  const canAskAgain = kind === "edit" || rewriting;
+  const canAskAgain = kind === "edit" || rewrite !== null;
   const again = canAskAgain && draft.showAgain;
   const remarks = draft.notes.filter((note) => note.text.trim());
   const comment = draft.comment.trim();
@@ -661,7 +661,10 @@ export function readAnswer(draft: AnswerDraft, kind: ChoiceKind | null, original
     again,
     hasRewrite: rewrite !== null,
     /** "Change the text" alone tells an agent nothing. */
-    needsWords: kind === "edit" && rewrite === null && bare,
+    needsWords:
+      (kind === "edit" && rewrite === null && bare) ||
+      // Nor does a yes to a text he has emptied.
+      (kind === "yes" && rewriting && !text),
     onlyRemarks: !draft.choice && !comment && remarks.length > 0 && rewrite === null,
   };
 }

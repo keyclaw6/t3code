@@ -69,6 +69,9 @@ describe("the board's own reading", () => {
     expect(parseBlockers("1. **Page:** no logo. Unblocks: your yes.")).toMatchObject([
       { title: "Page", detail: "No logo.", unblocks: "Your yes.", owner: "you" },
     ]);
+    expect(
+      parseBlockers("1. **Permit:** It unblocks the work. *Unblocks:* your signature."),
+    ).toMatchObject([{ detail: "It unblocks the work.", owner: "you" }]);
     expect(parseBlockers("Cash is short.")).toBeNull();
     expect(parseBlockers("1. No bold lead here.")).toBeNull();
   });
@@ -213,6 +216,10 @@ describe("the board's own reading", () => {
       const emptied = read({ choice: "Godkendt", editedText: "  " });
       expect(emptied.hasRewrite).toBe(false);
       expect(emptied.text).not.toContain("my wording");
+      expect(emptied.needsWords).toBe(true);
+      // Undone, the text is as it was: a plain yes, whatever he ticked before.
+      const undone = read({ choice: "Godkendt", editedText: original, showAgain: true });
+      expect([undone.text, undone.again]).toEqual(["Godkendt", false]);
       const again = read({ choice: "Godkendt", editedText: "Ny tekst", showAgain: true });
       expect(again.text).not.toContain("Godkendt");
       expect(again.text).toContain("show me the finished version before it goes out");
