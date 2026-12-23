@@ -238,7 +238,7 @@ function VisualBlockView({ block }: { block: VisualBlock }) {
               {row.cells.map((cell) => (
                 <td
                   key={cell.key}
-                  className={`px-3 py-2 leading-relaxed ${cell.isFirst ? "font-medium text-muted-foreground" : "text-foreground"}`}
+                  className={`px-3 py-2 leading-relaxed ${cell.isFirst ? "font-medium text-foreground" : "text-muted-foreground"}`}
                 >
                   {cell.cell}
                 </td>

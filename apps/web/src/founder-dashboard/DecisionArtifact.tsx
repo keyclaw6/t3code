@@ -1,6 +1,6 @@
 import { T, useGT } from "gt-react";
-import { ExternalLinkIcon, GlobeIcon, MailIcon } from "lucide-react";
-import { useState, type CSSProperties } from "react";
+import { ExternalLinkIcon } from "lucide-react";
+import type { CSSProperties } from "react";
 import { Badge } from "~/components/ui/badge";
 import {
   parseHeaderedCopy,
@@ -9,8 +9,14 @@ import {
   type DecisionArtifact,
 } from "./decisions";
 import { FounderMarkdown } from "./FounderMarkdown";
+import { PlatformMark } from "./needs";
 import type { Project } from "./scope";
 import { Visual } from "./shared";
+
+export const PLATFORM_NAME: Record<ArtifactPlatform, string> = {
+  facebook: "Facebook",
+  linkedin: "LinkedIn",
+};
 
 const LIGHT_PREVIEW_STYLE = {
   "--background": "#ffffff",
@@ -21,6 +27,20 @@ const LIGHT_PREVIEW_STYLE = {
   "--contrast-muted-foreground": "#52525b",
   "--contrast-border": "#e4e4e7",
 } as CSSProperties;
+
+export interface CopyEdit {
+  readonly value: string;
+  readonly onChange: (next: string) => void;
+}
+
+/** The part of a hashed copy section he may rewrite in the preview: never the mail headers. */
+export function editableText(artifact: DecisionArtifact | null, copyText: string): string {
+  return reflowCopyText(
+    artifact?.type === "email" || artifact?.type === "page"
+      ? parseHeaderedCopy(copyText).body
+      : copyText,
+  );
+}
 
 function initials(name: string): string {
   return (
@@ -33,47 +53,23 @@ function initials(name: string): string {
   );
 }
 
-function PlatformPostBody({ text, foldAt }: { text: string; foldAt: number }) {
-  const reflowed = reflowCopyText(text);
-  const rawParagraphs = reflowed.split(/\n{2,}/);
-  const seenCounts = new Map<string, number>();
-  const built = rawParagraphs.reduce<{
-    chars: number;
-    foldInserted: boolean;
-    items: { readonly key: string; readonly para: string; readonly showFoldAfter: boolean }[];
-  }>(
-    (acc, para, idx) => {
-      const nextChars = acc.chars + para.length;
-      const showFoldAfter =
-        !acc.foldInserted && idx < rawParagraphs.length - 1 && nextChars >= foldAt;
-      const count = (seenCounts.get(para) ?? 0) + 1;
-      seenCounts.set(para, count);
-      acc.items.push({ key: `${count}:${para.slice(0, 40)}`, para, showFoldAfter });
-      return {
-        chars: nextChars,
-        foldInserted: acc.foldInserted || showFoldAfter,
-        items: acc.items,
-      };
-    },
-    { chars: 0, foldInserted: false, items: [] },
-  );
-
+/** The text a reader sees. He can rewrite it right here instead of describing a change. */
+function Copy({ text, edit }: { text: string; edit?: CopyEdit | undefined }) {
+  const gt = useGT();
+  if (edit) {
+    return (
+      <textarea
+        autoFocus
+        aria-label={gt`Edit the text`}
+        className="-mx-2 block w-[calc(100%+1rem)] resize-none bg-muted px-2 py-1 text-sm leading-relaxed text-foreground field-sizing-content outline-2 outline-primary"
+        value={edit.value}
+        onChange={(event) => edit.onChange(event.target.value)}
+      />
+    );
+  }
   return (
-    <div className="space-y-3 text-sm leading-relaxed text-foreground">
-      {built.items.map(({ key, para, showFoldAfter }) => (
-        <div key={key}>
-          <p className="whitespace-pre-line">{para}</p>
-          {showFoldAfter && (
-            <div className="my-2.5 flex items-center gap-2 text-3xs font-medium uppercase tracking-wider text-muted-foreground">
-              <div className="h-px flex-1 border-t border-dashed border-border" />
-              <span>
-                <T>Folds about here</T>
-              </span>
-              <div className="h-px flex-1 border-t border-dashed border-border" />
-            </div>
-          )}
-        </div>
-      ))}
+    <div className="space-y-3 text-sm leading-relaxed whitespace-pre-line text-foreground">
+      {text}
     </div>
   );
 }
@@ -102,7 +98,7 @@ export function DecisionArtifactPreview({
   copyUnavailable,
   images,
   previewUrl,
-  draftLabel,
+  edit,
   onDigest,
 }: {
   artifact: DecisionArtifact | null;
@@ -112,12 +108,10 @@ export function DecisionArtifactPreview({
   copyUnavailable?: boolean | undefined;
   images: readonly string[];
   previewUrl?: string | null | undefined;
-  draftLabel?: string | undefined;
+  edit?: CopyEdit | undefined;
   onDigest?: ((path: string, blob: string | null) => void) | undefined;
 }) {
   const gt = useGT();
-  const [selectedPlatform, setSelectedPlatform] = useState<ArtifactPlatform | null>(null);
-
   if (copyUnavailable) {
     return (
       <div className="rounded-lg border border-destructive/40 bg-destructive/10 p-3.5 text-xs text-destructive-foreground">
@@ -128,136 +122,69 @@ export function DecisionArtifactPreview({
 
   // 1. Facebook / LinkedIn Post (light authentic surface inside dark T3)
   if (artifact?.type === "post") {
-    const activePlatform =
-      selectedPlatform && artifact.platforms.includes(selectedPlatform)
-        ? selectedPlatform
-        : artifact.platforms[0]!;
     const publisher = artifact.publisher || companyName;
-    const isLinkedIn = activePlatform === "linkedin";
-    const maxWidth = isLinkedIn ? "max-w-[555px]" : "max-w-[500px]";
-    const brandStyle: CSSProperties = {
-      backgroundColor: isLinkedIn ? "#0a66c2" : "#1877f2",
-      color: "#ffffff",
-    };
-    const platformName = isLinkedIn ? "LinkedIn" : "Facebook";
+    const first = artifact.platforms[0]!;
     const mediaImages = images.filter((p) => p !== artifact.logo);
 
     return (
-      <div className={`space-y-2 ${maxWidth}`}>
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-          <div className="flex items-center gap-2">
-            <span className="font-medium text-foreground/85">
-              {platformName} <T>preview</T>
-            </span>
-            <span>·</span>
-            <span>{draftLabel ?? <T>Draft</T>}</span>
-            {artifact.platforms.length > 1 && (
-              <span className="text-2xs text-muted-foreground">
-                (<T>Covers</T>{" "}
-                {artifact.platforms
-                  .map((p) => (p === "linkedin" ? "LinkedIn" : "Facebook"))
-                  .join(" & ")}
-                )
-              </span>
-            )}
-          </div>
-          {artifact.platforms.length > 1 && (
-            <div className="inline-flex rounded-md border border-border/80 bg-muted/30 p-0.5 text-2xs">
-              {artifact.platforms.map((p) => (
-                <button
-                  key={p}
-                  type="button"
-                  onClick={() => setSelectedPlatform(p)}
-                  className={`rounded px-2 py-0.5 font-medium transition-colors ${
-                    p === activePlatform
-                      ? "bg-background text-foreground shadow-xs"
-                      : "text-muted-foreground hover:text-foreground"
-                  }`}
-                >
-                  {/* oxlint-disable-next-line t3code/no-untranslated-copy -- platform brand names */}
-                  {p === "linkedin" ? "LinkedIn" : "Facebook"}
-                </button>
-              ))}
+      <div
+        style={LIGHT_PREVIEW_STYLE}
+        className="max-w-[560px] overflow-hidden rounded-xl border border-border bg-card text-foreground"
+        data-artifact-preview={first}
+      >
+        <div className="flex items-center gap-3 px-4 pt-3.5 pb-2.5">
+          {artifact.logo ? (
+            <div className="size-10 shrink-0 overflow-hidden rounded-full border border-border bg-muted">
+              <Visual
+                project={project}
+                path={artifact.logo}
+                label={publisher}
+                compact
+                onDigest={onDigest}
+              />
+            </div>
+          ) : (
+            <div className="flex size-10 shrink-0 items-center justify-center rounded-full bg-muted text-sm font-semibold">
+              {initials(publisher)}
             </div>
           )}
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-sm font-semibold leading-tight">{publisher}</div>
+            <div className="mt-0.5 text-xs text-muted-foreground">
+              {artifact.platforms.map((p) => PLATFORM_NAME[p]).join(" · ")}
+            </div>
+          </div>
+          {artifact.platforms.map((p) => (
+            <PlatformMark key={p} platform={p} />
+          ))}
         </div>
 
-        <div
-          style={LIGHT_PREVIEW_STYLE}
-          className="overflow-hidden rounded-xl border border-border bg-card text-foreground shadow-sm"
-          data-artifact-preview={activePlatform}
-        >
-          {/* Publisher header */}
-          <div className="flex items-center gap-3 px-4 pt-3.5 pb-2.5">
-            {artifact.logo ? (
-              <div
-                className={`size-10 shrink-0 overflow-hidden border border-border bg-muted ${
-                  isLinkedIn ? "rounded-md" : "rounded-full"
-                }`}
-              >
-                <Visual
-                  project={project}
-                  path={artifact.logo}
-                  label={publisher}
-                  compact
-                  onDigest={onDigest}
-                />
-              </div>
-            ) : (
-              <div
-                style={brandStyle}
-                className={`flex size-10 shrink-0 items-center justify-center text-sm font-semibold ${
-                  isLinkedIn ? "rounded-md" : "rounded-full"
-                }`}
-              >
-                {initials(publisher)}
-              </div>
-            )}
-            <div className="min-w-0 flex-1">
-              <div className="truncate text-sm font-semibold leading-tight text-foreground">
-                {publisher}
-              </div>
-              <div className="mt-0.5 flex items-center gap-1 text-xs text-muted-foreground">
-                <GlobeIcon className="size-3" aria-hidden />
-                <span>{platformName}</span>
-              </div>
-            </div>
-            <span
-              style={brandStyle}
-              className="rounded px-1.5 py-0.5 text-3xs font-semibold tracking-wide"
-            >
-              {isLinkedIn ? "in" : "f"}
-            </span>
+        {copyText && (
+          <div className="px-4 pb-4">
+            <Copy text={editableText(artifact, copyText)} edit={edit} />
           </div>
+        )}
 
-          {/* Full plain-text reflowed copy (never truncated behind "See more") */}
-          {copyText && (
-            <div className="px-4 pb-3.5">
-              <PlatformPostBody text={copyText} foldAt={isLinkedIn ? 210 : 260} />
-            </div>
-          )}
-
-          {/* Attached natural-ratio media */}
-          {mediaImages.length > 0 && (
-            <div
-              className={`border-t border-border bg-muted ${
-                mediaImages.length > 1 ? "grid grid-cols-2 gap-0.5" : ""
-              }`}
-            >
-              {mediaImages.map((path, idx) => (
-                <Visual
-                  key={path}
-                  project={project}
-                  path={path}
-                  label={`${publisher} media ${idx + 1}`}
-                  natural
-                  frameless
-                  onDigest={onDigest}
-                />
-              ))}
-            </div>
-          )}
-        </div>
+        {/* Attached natural-ratio media */}
+        {mediaImages.length > 0 && (
+          <div
+            className={`border-t border-border bg-muted ${
+              mediaImages.length > 1 ? "grid grid-cols-2 gap-0.5" : ""
+            }`}
+          >
+            {mediaImages.map((path, idx) => (
+              <Visual
+                key={path}
+                project={project}
+                path={path}
+                label={`${publisher} media ${idx + 1}`}
+                natural
+                frameless
+                onDigest={onDigest}
+              />
+            ))}
+          </div>
+        )}
       </div>
     );
   }
@@ -278,15 +205,7 @@ export function DecisionArtifactPreview({
     );
 
     return (
-      <div className="space-y-2">
-        <div className="text-xs text-muted-foreground">
-          <span className="font-medium text-foreground/85">
-            {/* oxlint-disable-next-line t3code/no-untranslated-copy -- platform brand names */}
-            {isLinkedIn ? "LinkedIn" : "Facebook"} <T>Page preview</T>
-          </span>{" "}
-          · {draftLabel ?? <T>Draft</T>}
-        </div>
-
+      <div className="space-y-3">
         <div
           style={LIGHT_PREVIEW_STYLE}
           className="max-w-[680px] overflow-hidden rounded-xl border border-border bg-card text-foreground shadow-sm"
@@ -355,9 +274,7 @@ export function DecisionArtifactPreview({
                 <div className="mb-1.5 text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
                   <T>About</T>
                 </div>
-                <div className="space-y-2 text-sm leading-relaxed text-foreground whitespace-pre-line">
-                  {reflowCopyText(parsed.body)}
-                </div>
+                <Copy text={reflowCopyText(parsed.body)} edit={edit} />
               </div>
             )}
           </div>
@@ -394,52 +311,41 @@ export function DecisionArtifactPreview({
     });
 
     return (
-      <div className="space-y-2">
-        <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          <MailIcon className="size-3.5" aria-hidden />
-          <span className="font-medium text-foreground/85">
-            <T>Email preview</T>
-          </span>
-          <span>·</span>
-          <span>{draftLabel ?? <T>Draft</T>}</span>
-        </div>
-
-        <div
-          style={LIGHT_PREVIEW_STYLE}
-          className="max-w-[640px] overflow-hidden rounded-xl border border-border bg-card text-foreground shadow-sm"
-          data-artifact-preview="email"
-        >
-          {keyedHeaders.length > 0 && (
-            <div className="space-y-1.5 border-b border-border bg-muted px-4 py-3 text-xs">
-              {keyedHeaders.map((h) => {
-                const lower = h.key.toLowerCase();
-                const prominent =
-                  lower === "to" ||
-                  lower === "cc" ||
-                  lower === "bcc" ||
-                  lower === "subject" ||
-                  lower === "attachments";
-                return (
-                  <div key={h.id} className={`flex gap-2 ${lower === "subject" ? "pt-1" : ""}`}>
-                    <span className="w-20 shrink-0 font-medium text-muted-foreground">{h.key}</span>
-                    <span
-                      className={
-                        prominent ? "font-semibold text-foreground" : "text-muted-foreground"
-                      }
-                    >
-                      {h.value}
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-          {parsed.body && (
-            <div className="px-4 py-4 text-sm leading-relaxed text-foreground whitespace-pre-line">
-              {reflowCopyText(parsed.body)}
-            </div>
-          )}
-        </div>
+      <div
+        style={LIGHT_PREVIEW_STYLE}
+        className="max-w-[640px] overflow-hidden rounded-xl border border-border bg-card text-foreground shadow-sm"
+        data-artifact-preview="email"
+      >
+        {keyedHeaders.length > 0 && (
+          <div className="space-y-1.5 border-b border-border bg-muted px-4 py-3 text-xs">
+            {keyedHeaders.map((h) => {
+              const lower = h.key.toLowerCase();
+              const prominent =
+                lower === "to" ||
+                lower === "cc" ||
+                lower === "bcc" ||
+                lower === "subject" ||
+                lower === "attachments";
+              return (
+                <div key={h.id} className={`flex gap-2 ${lower === "subject" ? "pt-1" : ""}`}>
+                  <span className="w-20 shrink-0 font-medium text-muted-foreground">{h.key}</span>
+                  <span
+                    className={
+                      prominent ? "font-semibold text-foreground" : "text-muted-foreground"
+                    }
+                  >
+                    {h.value}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        )}
+        {parsed.body && (
+          <div className="px-4 py-4">
+            <Copy text={reflowCopyText(parsed.body)} edit={edit} />
+          </div>
+        )}
       </div>
     );
   }
@@ -449,9 +355,6 @@ export function DecisionArtifactPreview({
     return (
       <div className="space-y-2.5" data-artifact-preview="web">
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-          <span className="font-medium text-foreground/85">
-            <T>Visual preview</T>
-          </span>
           {previewUrl && (
             <a
               href={previewUrl}
@@ -522,7 +425,13 @@ export function DecisionArtifactPreview({
       )}
       {copyText && (
         <div className="rounded-lg border border-border/80 bg-muted/25 p-4">
-          <FounderMarkdown text={copyText.trimEnd()} project={project} onDigest={onDigest} />
+          {edit ? (
+            <div style={LIGHT_PREVIEW_STYLE}>
+              <Copy text={copyText} edit={edit} />
+            </div>
+          ) : (
+            <FounderMarkdown text={copyText.trimEnd()} project={project} onDigest={onDigest} />
+          )}
         </div>
       )}
       {previewUrl && (

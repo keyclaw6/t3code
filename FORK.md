@@ -8,8 +8,8 @@ Open **Founder Dashboard** in the bottom-left utility strip to reopen the last
 scope. With **Settings → Labs → Boring sidebar (group by project)** enabled,
 right-click a project folder and choose **Founder Dashboard** to focus that
 project. Back returns to T3. The badge counts live
-waiting threads across projects, not files: opening the dashboard adds any
-file-based requests to the selected scope's Approvals count. No demo records
+waiting threads across projects, not files: opening the dashboard adds
+questions recorded in files to **Needs you**. No demo records
 or public hosting are built in.
 
 ## Audit and attachment points
@@ -82,13 +82,51 @@ Do not rely on or change `update.lock`. This is a manual-update build, not a
 block on external package managers or on updates to unrelated servers. No
 server, RPC, provider, generated route, dependency, lockfile or service edits.
 
+## The four pages
+
+Each page answers one question of the founder's, and nothing else gets a page:
+
+- **Overview** (`Overview.tsx`): where is the company? What needs him by category, where it stands,
+  the two-month goals, what is in the way and whose move it is, the next two weeks, what runs now
+  and what just finished. With several companies: one row each.
+- **Needs you** (`NeedsYou.tsx`, `DecisionCard.tsx`): the work on the left, his answer on the right.
+  Categories are the kind of attention: Answer, Decide, Approve, Do yourself. Choosing an answer
+  never sends it. "Change the text" makes the preview itself editable.
+- **Past** (`Past.tsx`): what happened, by day: his answers, results, what went out. Routine
+  bookkeeping is counted, not listed.
+- **Company** (`Company.tsx`, once one company is picked): plan, teams, rules.
+
+One way to talk back (`Feedback.tsx`): select any text and comment, or write in the bar under the
+page. Comments go to the company's recorded lead thread, else its newest conversation, one message
+per company (`formatFeedback` in `board.ts`). On Needs you, selected text joins the answer instead.
+
+`board.ts` holds the reading rules without React (tests: `board.test.ts`); `scope.ts` the queue.
+Rules worth keeping:
+
+- A conversation an agent finished and left open is his turn (`isOpenTurn`): agents settle theirs
+  when nothing is left. Pinned, snoozed, scheduled and lead conversations do not count.
+- A question file nobody can act on (unreadable, or different on two machines) is the agents' to
+  repair. It sits under the list with one click to ask for it, not in his queue.
+- A routine that is switched off is a choice, not a warning. Only a failed one is shown as a fault.
+
+### Preview the board
+
+The real components on this machine's company files and thread lists, with every send recorded on
+`window.sent` instead of delivered:
+
+```sh
+python3 scripts/fork/preview/fixture.py ~/Projects/klarkladde ~/zynexbot  # company roots, once a day
+(cd apps/web && node ../../scripts/fork/preview/serve.bench.mjs)
+# http://127.0.0.1:5799/board?theme=<name in ~/.t3/userdata/themes>&accent=<hex>&company=<project id>
+# &open=<thread title> shows that conversation as waiting for him, &fail makes every send fail.
+```
+
 ## What is live
 
 T3 streams thread state. While visible, the dashboard reads the selected
 workspaces on entry, refresh, visibility return and every minute. Scope and
-per-scope `lastVisitedAt` are local to the client. Movement counts threads whose
-latest run completed after the baseline and loaded outbound records updated
-since then, not all historical turns or verified sends. Offline, unreadable,
+the time of the last visit are local to the client, as is the list of what he
+sent from the board (the latest 100, shown under Past). Offline, unreadable,
 invalid, truncated and missing are not zero-valued business results.
 
 Paths below are relative to each physical checkout. Producers are optional;
@@ -100,16 +138,17 @@ authorization, execution, or delivery to a customer.
 | --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `core/always-on.md`, `state/company-state.json`     | Lightweight active core-company discovery probe. Only active companies carrying `agent-company-core` (excluding personal routers with `registry.toml` and inactive companies with `live_business_authority_activated: false`) appear in the switcher and **All Companies**.                                                                                                                                                                                                                                                                    |
 | `decisions/*.md`                                    | v2 / v2.2 fenced ` ```json decision ` block (`status`, `version`/`presented`/`prepared`, `origin`, `quick`, `urgent`, `lane`, `reversibility`, `readyAt`, `publishAt`, `task`, `commit`, `artifact` with typed `post`/`email`/`page`/`choices`/`diff` preview, `reviews[]`, `preview`, `copy`, `images`, `choices`, `items`) plus Layer 0 body, `## Depth 1`, `## Depth 2`; also parses legacy Klarkladde bullet-header decision records safely without confusing unsent replacement drafts for open asks. Reads newest 60 files per checkout. |
-| `departments/*/STATE.md`                            | Live department status cards (auto-discovered subdirectories) plus inbox and queue counts. Shown in the **Teams** tab alongside top-level live running threads (with collapsed sub-agent counts) and scheduled routines.                                                                                                                                                                                                                                                                                                                       |
-| `lead/PLAN.md`, `VISION.md`, `lead/go-to-market.md` | 3-horizon company plan (Pulse, Bottlenecks, 2-Week Plan, 2-Month Plan, Overall Direction), vision, and go-to-market positioning rendered via `FounderMarkdown` (inline AST renderer supporting ` ```visual ` SVG/HTML diagrams, ` ```mermaid ` diagrams, `[x/y]` progress bars, and signed local workspace images) in the **Plan** tab; ClickUp business-plan pointers open externally.                                                                                                                                                        |
-| `lead/NON-GOALS.md`, `AUTHORITY.md`                 | Authority guardrails in a 3-column comparison (**Agents decide** / **Waits for you** with spending allowance and reserved items / **Goes out on its own**), board attribution, optional `## Timed auto-approve lanes` (lines inside code fences ignored), and standing non-goals shown in the **Authority** tab with inline lead-thread steering.                                                                                                                                                                                              |
-| `lead/missions/*.md`                                | Active mission cards (`# <title>`, status, owner, optional thread binding, `## Outcome`, `## Now`, `## Next`). Shown in the **Plan** tab.                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `DECISIONS.md`, `docs/DECISIONS.md`                 | Company decision log (both Markdown table and dated `##` section formats). Shown in the **Catalog** tab alongside visual past-decision cards, unchanged-approval delegation streaks (open and partial decisions excluded), outbound receipts, and recently completed runs.                                                                                                                                                                                                                                                                     |
+| `departments/*/STATE.md`                            | The department and its own notes (**Company**, Teams). What it achieved comes from `board/happened.md`, matched on its name.                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `lead/PLAN.md`, `VISION.md`, `lead/go-to-market.md` | 3-horizon plan. **Overview** draws its `visual kpi` / `bars` / `timeline` blocks and reads bottlenecks written as `1. **Title:** text. *Unblocks:* text` ("your" in the last part makes it his move). Key numbers a goal already shows are left out. **Company** shows the full text through `FounderMarkdown`.                                                                                                                                                                                                                                |
+| `lead/NON-GOALS.md`, `AUTHORITY.md`                 | What agents decide, what goes out without him, what waits for him, the spending limit and what he said never to do (**Company**, Rules), one line per rule with the wording behind it.                                                                                                                                                                                                                                                                                                                                                         |
+| `lead/missions/*.md`                                | Big jobs under way (`# <title>`, `## Now`, optional thread binding), in **Company**, Plan.                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `DECISIONS.md`, `docs/DECISIONS.md`                 | Standing decisions (Markdown table or dated `##` sections), folded at the end of **Past**.                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `lead/STATE.md`                                     | Optional executive lead state (`## Lead thread` explicit `origin` pointer for silent reply routing without relying on thread titles).                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `board/pending/*.json`                              | Legacy pending records: `ref`, a `question`, `title`, `material` or `work`; optional `body`, `version`, `choices` (strings), `kind: "errand"`, `urgent`, `deadline`, images and thread binding. Only open/pending/waiting records or records without a status.                                                                                                                                                                                                                                                                                 |
 | `board/outbound.jsonl`                              | One object per line: `type`, `ref`, `at` (timestamp), `lane`, `state`. Last line per ref wins. Optional `receipt`, `title`, `subject`, `from`, `to`, `body`, `autonomous: true` or `mode: "autonomous"`. A verified badge requires a receipt.                                                                                                                                                                                                                                                                                                  |
 | `state/operations/*.json`                           | Existing operations.py `id`, `target`, `updated_at`, `status`, optional provider result, log ID, authorization, fingerprint and history. No invented message body, thread, lane or autonomy.                                                                                                                                                                                                                                                                                                                                                   |
 | `board/metrics.json`                                | Array or `{ "metrics": [...] }`. Each reading has `label` and numeric `value`; optional `unit`, `previous`, `quality`, `asOf` and `source`. Separate definition and reading rows (also JSON lines) join on `id` inside one file only. No cross-company totals.                                                                                                                                                                                                                                                                                 |
+| `board/happened.md`                                 | `- 2026-12-23 11:11 \| Marketing \| Guide 18 is live. \| https://…`: one plain line per result, added by the run that achieved it. The source of **Past** and "Just finished". On a day told this way, bare agent runs are only counted.                                                                                                                                                                                                                                                                                                       |
 
 Bind a row with `origin: { environmentId, projectId, threadId }` or a local
 `threadId` / `thread`. Missing, mismatched and unavailable thread bindings
@@ -130,9 +169,8 @@ time. Newly seen files take priority, then dates in names. **Load more operation
 adds 48. Loaded cards sort by the timestamps inside the records. The partial
 history notice matters: this is not a complete audit until all pages are loaded.
 
-**Stop or correct** in Catalog sends a thread message to the lane's originating thread
-(or tells you to ask the lane owner directly when no thread is bound); it never
-writes `board/holds.json` or mutates workspace files.
+Every comment, correction and answer is a thread message; the board never writes `board/holds.json`
+or any other workspace file.
 
 ## Attach to a new release
 

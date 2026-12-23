@@ -28,6 +28,7 @@ import {
   type NonGoalEntry,
   type ParsedDecision,
 } from "./decisions";
+import { parseHappened, type HappenedLine } from "./board";
 import {
   parseMetrics,
   parseOperation,
@@ -40,8 +41,9 @@ import {
 import { decisionPage, planOperationReads, type Project } from "./scope";
 
 const METRICS = "board/metrics.json";
-export const OUTBOUND = "board/outbound.jsonl";
-export const OPERATIONS = "state/operations";
+const HAPPENED = "board/happened.md";
+const OUTBOUND = "board/outbound.jsonl";
+const OPERATIONS = "state/operations";
 const AUTHORITY = "AUTHORITY.md";
 const PLAN = "lead/PLAN.md";
 const LEAD_AGENTS = "lead/lead-AGENTS.md";
@@ -72,6 +74,7 @@ export interface Files {
   readonly departments: readonly DepartmentSummary[];
   readonly decisionLog: readonly DecisionLogEntry[];
   readonly metrics: Metric[] | null | undefined;
+  readonly happened: readonly HappenedLine[];
   readonly decisions: readonly ParsedDecision[];
   readonly decisionsTotal: number;
   readonly decisionsShown: number;
@@ -98,6 +101,7 @@ interface BaseSnapshot {
   readonly departments: readonly DepartmentSummary[];
   readonly decisionLog: readonly DecisionLogEntry[];
   readonly metrics: Metric[] | null | undefined;
+  readonly happened: readonly HappenedLine[];
   readonly decisions: readonly ParsedDecision[];
   readonly decisionsTotal: number;
   readonly decisionsShown: number;
@@ -198,6 +202,7 @@ async function loadBase(project: Project, signal: AbortSignal): Promise<BaseSnap
     goToMarket,
     nonGoals,
     metrics,
+    happened,
     outbound,
     rootDecisions,
     docsDecisions,
@@ -209,6 +214,7 @@ async function loadBase(project: Project, signal: AbortSignal): Promise<BaseSnap
     file(GO_TO_MARKET, (s) => s),
     file(NON_GOALS, parseNonGoals),
     file(METRICS, parseMetrics),
+    file(HAPPENED, parseHappened),
     file(OUTBOUND, parseOutbound),
     file("DECISIONS.md", (s) => parseDecisionsLog(s, 12)),
     file("docs/DECISIONS.md", (s) => parseDecisionsLog(s, 12)),
@@ -357,6 +363,7 @@ async function loadBase(project: Project, signal: AbortSignal): Promise<BaseSnap
     departments,
     decisionLog,
     metrics,
+    happened: happened ?? [],
     decisions,
     decisionsTotal,
     decisionsShown: decisionPaths.length,
@@ -432,6 +439,7 @@ function assembleFiles(
     departments: base.departments,
     decisionLog: base.decisionLog,
     metrics: base.metrics,
+    happened: base.happened,
     decisions: base.decisions,
     decisionsTotal: base.decisionsTotal,
     decisionsShown: base.decisionsShown,

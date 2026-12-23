@@ -1,0 +1,652 @@
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import { isListedThreadLineage } from "@t3tools/contracts";
+import {
+  isOpenDecision,
+  parseBoardMembers,
+  parseVisualFence,
+  plainDisplayText,
+  reflowCopyText,
+  summarizeLegacyDecider,
+  type ReviewOutcome,
+  type VisualBlock,
+} from "./decisions";
+import type { SaidEntry } from "./local";
+import type { Outbound } from "./records";
+import type { MergedDecisionEntry } from "./scope";
+
+const VISUAL_FENCE = /```visual[ \t]+(\w+)[^\n]*\n([\s\S]*?)```\n?/g;
+
+/** The first `visual <kind>` block of a plan section, so the Overview can draw it on its own. */
+export function findVisual<K extends VisualBlock["kind"]>(
+  markdown: string | null | undefined,
+  kind: K,
+): Extract<VisualBlock, { kind: K }> | null {
+  for (const [, rawKind, body] of (markdown ?? "").matchAll(VISUAL_FENCE)) {
+    if (rawKind !== kind) continue;
+    const block = parseVisualFence(rawKind, body ?? "");
+    if (block?.kind === kind) return block as Extract<VisualBlock, { kind: K }>;
+  }
+  return null;
+}
+
+/** First sentences of the first prose paragraph: what the company is, never a notice or a table. */
+export function firstProse(markdown: string | null | undefined, max = 170): string {
+  const paragraph = (markdown ?? "")
+    .replaceAll("\r\n", "\n")
+    .replace(VISUAL_FENCE, "")
+    .split(/\n{2,}/)
+    .map((block) => block.trim())
+    .find((block) => /^[\p{L}"“*]/u.test(block));
+  return shorten(plainDisplayText(reflowCopyText(paragraph ?? "")), max);
+}
+
+/** Cuts at a sentence when one ends in time, else at a word. Never mid-word. */
+export function shorten(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const head = text.slice(0, max);
+  const sentence = head.lastIndexOf(". ");
+  if (sentence > max * 0.4) return head.slice(0, sentence + 1);
+  return `${head.slice(0, head.lastIndexOf(" ")).replace(/[\s,;:–—-]+$/, "")}…`;
+}
+
+/** The question an agent ended on, in one sentence, so a list can show what it wants to know. */
+export function lastQuestion(message: string): string | null {
+  const sentences = plainDisplayText(
+    message.replace(/```[\s\S]*?```/g, "").replace(/^[|#>].*$/gm, ""),
+  )
+    .match(/[^.!?]+[.!?]+/g)
+    ?.filter((sentence) => sentence.trim().endsWith("?"));
+  return sentences?.length ? shorten(sentences.at(-1)!.trim(), 160) : null;
+}
+
+export interface Blocker {
+  readonly title: string;
+  readonly detail: string;
+  readonly unblocks: string | null;
+  readonly owner: "you" | "agents";
+}
+
+/**
+ * Reads the plan's numbered bottlenecks, `**Title:** what is going on. *Unblocks:* what ends it.`
+ * Returns null when the section is written another way, so the caller shows the original text.
+ */
+export function parseBlockers(markdown: string | null | undefined): Blocker[] | null {
+  const items = (markdown ?? "")
+    .replaceAll("\r\n", "\n")
+    .split(/^\d+[.)]\s+/m)
+    .slice(1);
+  if (!items.length) return null;
+  const blockers: Blocker[] = [];
+  for (const raw of items) {
+    const text = raw.replace(/\s*\n\s*/g, " ").trim();
+    const lead = /^\*\*(.+?)\*\*:?\s*(.*)$/.exec(text);
+    if (!lead) return null;
+    const [detail = "", unblocks] = lead[2]!.split(/\s*\*Unblocks:?\*:?\s*/i);
+    blockers.push({
+      title: plainDisplayText(lead[1]!).replace(/:$/, ""),
+      detail: capitalize(plainDisplayText(detail)),
+      unblocks: unblocks ? capitalize(plainDisplayText(unblocks)) : null,
+      owner: /\b(?:you|your|yours|dig|dit|din|dine)\b/i.test(unblocks ?? "") ? "you" : "agents",
+    });
+  }
+  return blockers;
+}
+
+export function capitalize(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+export interface RuleItem {
+  readonly title: string;
+  readonly detail: string;
+}
+
+/**
+ * Turns an authority clause into scannable lines. Bullets keep their bold lead as the title; a long
+ * sentence of `;`-separated permissions becomes one line each. The full wording stays as detail.
+ */
+export function ruleItems(clause: string | null | undefined): RuleItem[] {
+  const text = (clause ?? "")
+    .replaceAll("\r\n", "\n")
+    .replace(/\s*\((?:decisions?|D)\s?\d[^)]*\)/g, "")
+    .trim();
+  if (!text) return [];
+  const bullets = text.split(/^\s*-\s+(?=\*\*)/m).slice(1);
+  const parts = bullets.length
+    ? bullets
+    : text
+        .replace(/\s*\n\s*/g, " ")
+        .replace(/,\s+as below\b/g, ", except what goes out without you")
+        .replace(/\s+below\b/g, "")
+        .replace(/\bthis file or the priorities above\b/g, "these rules or your priorities")
+        .replace(/`?DECISIONS\.md`?/g, "the decision list")
+        // "That covers …" explains the sentence before it.
+        .replace(/[.]\s+That covers\s+/g, ": ")
+        .split(/;\s+(?:and\s+)?|(?<=[.!?])\s+(?=[A-Z])/)
+        // How agents should go about it is theirs to know, not a rule he set.
+        .filter((part) => !/^(?:Bring|Departments|Do not ask|Prefer|Note)\b/.test(part));
+  return parts.flatMap((part) => {
+    const lead = bullets.length ? /^\*\*(.+?)\*\*:?\s*([\s\S]*)$/.exec(part) : null;
+    const full = capitalize(plainDisplayText(part)).replace(/[.;]$/, "");
+    if (!full) return [];
+    if (lead) {
+      return [
+        {
+          title: plainDisplayText(lead[1]!)
+            .replace(/\s*\([^)]*\d{4}[^)]*\)/, "")
+            .replace(/:$/, ""),
+          detail: capitalize(plainDisplayText(lead[2]!)),
+        },
+      ];
+    }
+    const head = shorten(full.split(/:\s| \(/)[0]!, 90);
+    return [{ title: head, detail: head === full ? "" : full }];
+  });
+}
+
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+
+/** "23 Dec", "5 Jan" or an ISO date, in the year that lies closest to `near`. */
+export function planDate(text: string, near: number): number | null {
+  const iso = /\d{4}-\d{2}-\d{2}/.exec(text)?.[0];
+  if (iso) return Date.parse(`${iso}T12:00:00`);
+  const match =
+    /(\d{1,2})\.?\s+(jan|feb|mar|apr|maj|may|jun|jul|aug|sep|okt|oct|nov|dec)[a-z]*/i.exec(text);
+  if (!match) return null;
+  const month = MONTHS.indexOf(match[2]!.toLowerCase().replace("maj", "may").replace("okt", "oct"));
+  const year = new Date(near).getFullYear();
+  return [year - 1, year, year + 1]
+    .map((y) => new Date(y, month, Number(match[1]), 12).getTime())
+    .reduce((best, next) => (Math.abs(next - near) < Math.abs(best - near) ? next : best));
+}
+
+function startOfDay(ms: number): number {
+  return new Date(ms).setHours(0, 0, 0, 0);
+}
+
+export type ChoiceKind = "yes" | "edit" | "no" | "other";
+
+export function choiceKind(choice: string): ChoiceKind {
+  if (/^(?:no|nej|reject|afvis|stop|drop|don't|withdraw|park)\b/i.test(choice)) return "no";
+  if (/^(?:ret|ændr|edit|change|revise|juster)\b/i.test(choice)) return "edit";
+  return /\b(?:ja|yes|ok|approved?|godkendt?)\b/i.test(choice) ? "yes" : "other";
+}
+
+/** Whether the question marks this choice as the agents' advice, on the button or in its table. */
+export function isRecommended(choice: string, question: string): boolean {
+  const mark = /\((?:anbefalet|recommended)\)/i;
+  if (mark.test(choice)) return true;
+  const number = /^\d+/.exec(choice)?.[0];
+  return (
+    number !== undefined &&
+    question.split("\n").some((line) => mark.test(line) && line.trim().startsWith(`${number}.`))
+  );
+}
+
+/** Drops key numbers a goal already shows, such as "Website guides 14" beside "SEO guides 14 / 20". */
+export function numbersBesidesGoals(
+  numbers: Extract<VisualBlock, { kind: "kpi" }> | null,
+  goals: Extract<VisualBlock, { kind: "bars" }> | null,
+) {
+  const words = (text: string) => new Set(text.toLowerCase().match(/[\p{L}]{4,}/gu));
+  return (numbers?.rows ?? []).filter(
+    (row) =>
+      !goals?.rows.some(
+        (goal) =>
+          Number.parseFloat(row.value) === goal.value &&
+          [...words(goal.label)].some((word) => words(row.label).has(word)),
+      ),
+  );
+}
+
+/** Whole calendar days from `now` to `ms`: 0 today, 1 tomorrow, -1 yesterday. */
+export function dayOffset(ms: number, now: number): number {
+  return Math.round((startOfDay(ms) - startOfDay(now)) / 86_400_000);
+}
+
+/** Splits an errand's bold "Facebook → Settings → Save" trail into steps he can follow. */
+export function errandSteps(text: string): {
+  readonly before: string;
+  readonly steps: readonly string[];
+  readonly after: string;
+} | null {
+  const trail = /\*\*([^*]*→[^*]*→[^*]*)\*\*/.exec(text.replace(/\s*\n\s*/g, " "));
+  if (!trail) return null;
+  const flat = text.replace(/\s*\n\s*/g, " ");
+  return {
+    before: flat.slice(0, trail.index).trim(),
+    steps: trail[1]!
+      .split("→")
+      .map((step) => capitalize(plainDisplayText(step)))
+      .filter(Boolean),
+    after: flat
+      .slice(trail.index + trail[0].length)
+      .replace(/^[\s.,;:]+/, "")
+      .trim(),
+  };
+}
+
+export type OperationKind =
+  | "email"
+  | "publish"
+  | "draft"
+  | "file"
+  | "calendar"
+  | "tracker"
+  | "other";
+
+/** What a recorded operation did, from the tool or sentence its record names as the target. */
+function operationKind(target: string): OperationKind {
+  if (/GMAIL_(?:SEND|REPLY|FORWARD)/.test(target)) return "email";
+  if (/\bdraft\b|GMAIL_/i.test(target)) return "draft";
+  if (/\b(?:deploy|publish)|WEBSITE|LINKEDIN_|FACEBOOK_|INSTAGRAM_/i.test(target)) return "publish";
+  if (/GOOGLE(?:DRIVE|DOCS|SHEETS|SLIDES)_|\bdrive\b/i.test(target)) return "file";
+  if (/CALENDAR/i.test(target)) return "calendar";
+  if (/clickup/i.test(target)) return "tracker";
+  return "other";
+}
+
+/** "faarvang-v016-soeren-morten-20261222" reads as "Faarvang v016 soeren morten". */
+function readableRef(ref: string): string {
+  const words = ref
+    .replace(/20\d\d-?[01]\d-?[0-3]\d(?:T\d+)?/g, "")
+    .split(/[-_\s]+/)
+    .filter((word) => word && !/^[0-9a-f]{8,}$/i.test(word) && !/^(?:send|sent|mail)$/i.test(word));
+  return (
+    capitalize(words.join(" "))
+      .replace(/\blinkedin\b/i, "LinkedIn")
+      .replace(/\bfacebook\b/i, "Facebook") || ref
+  );
+}
+
+export interface HappenedLine {
+  readonly at: number;
+  readonly by: string;
+  readonly what: string;
+  readonly link: string | null;
+}
+
+/**
+ * Reads `board/happened.md`: `- 2026-12-23 11:11 | Marketing | Guide 18 is live. | https://…`, one
+ * plain line per result, written by the run that achieved it. Other lines are ignored.
+ */
+export function parseHappened(contents: string): HappenedLine[] {
+  return contents.split("\n").flatMap((line) => {
+    const match =
+      /^-\s+(\d{4}-\d{2}-\d{2})(?:[ T](\d{2}:\d{2}))?\s*\|([^|]+)\|([^|]+)(?:\|(.*))?$/.exec(
+        line.trim(),
+      );
+    if (!match) return [];
+    const at = Date.parse(`${match[1]}T${match[2] ?? "12:00"}:00`);
+    const link = /https?:\/\/\S+/.exec(match[5] ?? "")?.[0] ?? null;
+    return Number.isFinite(at)
+      ? [{ at, by: match[3]!.trim(), what: plainDisplayText(match[4]!), link }]
+      : [];
+  });
+}
+
+/** `result`: a plain line an agent wrote for him. `finished`: a bare agent run, named by its thread. */
+export type PastKind = "decided" | "out" | "result" | "finished" | "said";
+
+export interface PastEntry<TSpace, TThread> {
+  readonly key: string;
+  readonly kind: PastKind;
+  readonly at: number;
+  readonly groupKey: string;
+  readonly companyName: string;
+  readonly title: string;
+  /** His own words, or a short line on how it ended. */
+  readonly note: string | null;
+  readonly outcome: ReviewOutcome | "answered" | null;
+  readonly link?: string | null | undefined;
+  readonly space: TSpace | undefined;
+  readonly thread: TThread | undefined;
+  readonly decision?: MergedDecisionEntry<never> | undefined;
+  readonly row?: Outbound | undefined;
+  readonly said?: SaidEntry | undefined;
+  /** Told better by plain lines: shown only when he asks for agent runs. */
+  readonly counted?: boolean | undefined;
+}
+
+export interface PastDay<TSpace, TThread> {
+  readonly day: number;
+  readonly entries: readonly PastEntry<TSpace, TThread>[];
+  /** Routine bookkeeping of that day, counted instead of listed. */
+  readonly quiet: Quiet;
+}
+
+export type Quiet = Readonly<Partial<Record<OperationKind | "run", number>>>;
+
+function finishedAt(thread: EnvironmentThreadShell): number | null {
+  if (!isListedThreadLineage(thread.lineage) || thread.delegatedFrom) return null;
+  if (thread.latestRun?.status !== "completed" || thread.source?.latestRunQuiet) return null;
+  const at = Date.parse(thread.latestRun.completedAt ?? "");
+  return Number.isFinite(at) ? at : null;
+}
+
+/**
+ * Everything that happened, newest day first: his decisions, what went out, what agents achieved.
+ * Once a company tells its past in plain lines, bare run names are only counted.
+ */
+export function buildPast<
+  TSpace extends {
+    readonly groupKey: string;
+    readonly groupName: string;
+    readonly threads: readonly EnvironmentThreadShell[];
+    readonly files: { readonly happened: readonly HappenedLine[] } | null | undefined;
+  },
+>(input: {
+  readonly spaces: readonly TSpace[];
+  readonly decisions: readonly MergedDecisionEntry<TSpace>[];
+  readonly outbound: readonly {
+    readonly space: TSpace;
+    readonly row: Outbound;
+    readonly thread: TSpace["threads"][number] | undefined;
+  }[];
+  readonly said: readonly SaidEntry[];
+}): PastDay<TSpace, EnvironmentThreadShell>[] {
+  type Entry = PastEntry<TSpace, EnvironmentThreadShell>;
+  const entries: Entry[] = [];
+  const quiet = new Map<number, Partial<Record<OperationKind | "run", number>>>();
+  const countQuietly = (at: number, kind: OperationKind | "run") => {
+    const day = quiet.get(startOfDay(at)) ?? {};
+    day[kind] = (day[kind] ?? 0) + 1;
+    quiet.set(startOfDay(at), day);
+  };
+  const spaceOf = new Map(input.spaces.map((space) => [space.groupKey, space] as const));
+
+  // Two checkouts of one company hold the same lines.
+  const told = new Set<string>();
+  const tellers = new Set<string>();
+  for (const space of input.spaces) {
+    for (const line of space.files?.happened ?? []) {
+      const key = `result:${space.groupKey}:${line.at}:${line.what}`;
+      if (told.has(key)) continue;
+      told.add(key);
+      tellers.add(space.groupKey);
+      entries.push({
+        key,
+        kind: "result",
+        at: line.at,
+        groupKey: space.groupKey,
+        companyName: space.groupName,
+        title: line.what,
+        note: line.by,
+        outcome: null,
+        link: line.link,
+        space,
+        thread: undefined,
+      });
+    }
+  }
+
+  for (const entry of input.decisions) {
+    const { decision } = entry;
+    const board = parseBoardMembers(entry.authority);
+    const isBoard = (name: string) =>
+      board.length === 0 || board.some((member) => member.toLowerCase() === name.toLowerCase());
+    const base = {
+      kind: "decided" as const,
+      groupKey: entry.groupKey,
+      companyName: entry.companyName,
+      title: plainDisplayText(decision.title),
+      space: entry.space,
+      thread: entry.thread as EnvironmentThreadShell | undefined,
+      decision: entry as unknown as MergedDecisionEntry<never>,
+    };
+    const reviews = decision.reviews.filter((review) => isBoard(review.by));
+    for (const review of reviews) {
+      const at = Date.parse(review.at);
+      if (!Number.isFinite(at)) continue;
+      // An earlier answer keeps the subject it was about. The question above it may have moved on.
+      const subject = review.item
+        ? `${readableRef(decision.id)}: ${readableRef(review.item).toLowerCase()}`
+        : isOpenDecision(decision.state)
+          ? readableRef(decision.id)
+          : base.title;
+      entries.push({
+        ...base,
+        title: subject,
+        key: `review:${entry.groupKey}:${decision.id}:${review.version}:${review.at}`,
+        at,
+        note: review.words?.replace(/^[“”"']+|[“”"']+$/g, "").trim() || null,
+        outcome: review.item ? "answered" : review.outcome,
+      });
+    }
+    if (reviews.length || isOpenDecision(decision.state)) continue;
+    const decider = summarizeLegacyDecider(decision.decidedBy, board);
+    const at = Date.parse(decision.decidedAt ?? "");
+    if (!decider.isBoard || !Number.isFinite(at)) continue;
+    entries.push({
+      ...base,
+      key: `decided:${entry.groupKey}:${decision.id}`,
+      at,
+      note: null,
+      outcome: "answered",
+      // The record says he decided, but not in his words, so plain lines tell it better.
+      counted: tellers.has(entry.groupKey),
+    });
+  }
+
+  for (const { space, row, thread } of input.outbound) {
+    const at = Date.parse(row.at);
+    if (!Number.isFinite(at)) continue;
+    const kind = row.operation ? operationKind(row.operation.target) : "publish";
+    if (kind !== "email" && kind !== "publish") {
+      countQuietly(at, kind);
+      continue;
+    }
+    if (/fail|ambiguous|prepared|attempting/i.test(row.state)) continue;
+    entries.push({
+      key: `out:${space.groupKey}:${row.ref}`,
+      kind: "out",
+      at,
+      groupKey: space.groupKey,
+      companyName: space.groupName,
+      title: row.operation
+        ? readableRef(row.ref)
+        : (row.title ?? row.subject ?? readableRef(row.ref)),
+      note: row.to ?? null,
+      outcome: null,
+      space,
+      thread: thread as EnvironmentThreadShell | undefined,
+      row,
+    });
+  }
+
+  const seen = new Set<string>();
+  for (const space of input.spaces) {
+    for (const thread of space.threads) {
+      const at = finishedAt(thread);
+      const key = `thread:${thread.environmentId}:${thread.id}`;
+      if (at === null || seen.has(key)) continue;
+      seen.add(key);
+      entries.push({
+        key,
+        kind: "finished",
+        at,
+        groupKey: space.groupKey,
+        companyName: space.groupName,
+        title: capitalize(thread.title),
+        note: null,
+        outcome: null,
+        space,
+        thread,
+        counted: tellers.has(space.groupKey),
+      });
+      if (tellers.has(space.groupKey)) countQuietly(at, "run");
+    }
+  }
+
+  for (const said of input.said) {
+    const space = spaceOf.get(said.groupKey);
+    if (!space) continue;
+    // The agents' own record of an answer replaces what this app remembered sending.
+    if (
+      said.decisionId &&
+      entries.some(
+        (e) =>
+          e.kind === "decided" &&
+          e.key.includes(`:${said.decisionId}:`) &&
+          e.at >= said.at - 60_000,
+      )
+    ) {
+      continue;
+    }
+    entries.push({
+      key: `said:${said.id}`,
+      kind: said.decisionId ? "decided" : "said",
+      at: said.at,
+      groupKey: said.groupKey,
+      companyName: space.groupName,
+      title: said.about,
+      note: said.text,
+      outcome: said.decisionId ? "answered" : null,
+      space,
+      thread: space.threads.find((thread) => thread.id === said.threadId),
+      said,
+    });
+  }
+
+  const days = new Map<number, Entry[]>();
+  for (const entry of entries) {
+    const day = startOfDay(entry.at);
+    const list = days.get(day);
+    if (list) list.push(entry);
+    else days.set(day, [entry]);
+  }
+  for (const day of quiet.keys()) if (!days.has(day)) days.set(day, []);
+  return [...days]
+    .sort(([a], [b]) => b - a)
+    .map(([day, list]) => ({
+      day,
+      entries: list.sort((a, b) => b.at - a.at || a.key.localeCompare(b.key)),
+      quiet: quiet.get(day) ?? {},
+    }));
+}
+
+export interface FeedbackNote {
+  readonly id: string;
+  readonly groupKey: string;
+  /** Where on the board he was: "2-week plan", "Marketing", a past item. */
+  readonly about: string;
+  readonly quote: string;
+  readonly text: string;
+}
+
+/** One plain message per company, written so the agent needs nothing but this text to act. */
+export function formatFeedback(input: {
+  readonly actor: string;
+  readonly company: string;
+  readonly notes: readonly FeedbackNote[];
+  readonly fallback: boolean;
+}): string {
+  const lines = [`Board feedback from ${input.actor.trim() || "the board"} (${input.company})`, ""];
+  input.notes.forEach((note, index) => {
+    const about = note.about ? `On ${note.about}` : "In general";
+    lines.push(`${input.notes.length > 1 ? `${index + 1}. ` : ""}${about}:`);
+    if (note.quote) lines.push(`> ${note.quote.replace(/\s*\n\s*/g, "\n> ")}`);
+    lines.push(note.text.trim(), "");
+  });
+  lines.push(
+    "Do what this asks. If it is a lasting preference, record it where your instructions say, and correct the source the board shows so it does not come back.",
+  );
+  if (input.fallback) lines.push("If this isn't yours, pass it to the lead.");
+  lines.push("From: Founder Dashboard");
+  return lines.join("\n");
+}
+
+/** An answer he is writing. Kept while he looks elsewhere, until it is sent. */
+export interface AnswerDraft {
+  readonly choice: string;
+  readonly comment: string;
+  readonly notes: readonly FeedbackNote[];
+  readonly editedText: string | null;
+  readonly showAgain: boolean;
+  readonly never: boolean;
+  readonly status: "idle" | "sending" | "failed";
+  /** Held from the first keystroke, so a live thread list cannot redirect the answer. */
+  readonly thread: { readonly environmentId: string; readonly threadId: string } | null;
+}
+
+export const EMPTY_ANSWER: AnswerDraft = {
+  choice: "",
+  comment: "",
+  notes: [],
+  editedText: null,
+  showAgain: false,
+  never: false,
+  status: "idle",
+  thread: null,
+};
+
+export function isStarted(draft: AnswerDraft | undefined): boolean {
+  return Boolean(
+    draft && (draft.choice || draft.comment.trim() || draft.notes.length || draft.editedText),
+  );
+}
+
+/**
+ * What his answer says, from everything on screen and nothing else. The choice he made last
+ * decides: a rewrite belongs to a yes or a change, so after a no it is kept but never sent.
+ */
+export function readAnswer(draft: AnswerDraft, kind: ChoiceKind | null, original: string | null) {
+  const rewriting = draft.editedText !== null && kind !== "no" && kind !== "other";
+  const rewrite =
+    rewriting && draft.editedText!.trim() !== original?.trim() ? draft.editedText!.trim() : null;
+  const canAskAgain = kind === "edit" || rewriting;
+  const again = canAskAgain && draft.showAgain;
+  const remarks = draft.notes.filter((note) => note.text.trim());
+  const comment = draft.comment.trim();
+
+  const parts = [
+    // His rewritten text says it all. "Change the text" in front of it would only confuse.
+    rewrite !== null && kind === "edit" ? "" : draft.choice.trim(),
+    comment,
+    ...remarks.map((note) => `On “${note.quote.trim()}”: ${note.text.trim()}`),
+  ].filter(Boolean);
+  if (rewrite !== null) {
+    parts.push(
+      `${again ? "Use my wording below, and show me the finished version before it goes out." : "Approved with my wording. Use exactly this text:"}\n\n${rewrite}\n`,
+    );
+  } else if (again) {
+    parts.push("Show me the new version before it goes out.");
+  }
+
+  const bare = !comment && remarks.length === 0;
+  const outcome: ReviewOutcome | undefined =
+    kind === "no"
+      ? "rejected"
+      : rewrite !== null || kind === "edit"
+        ? "edited"
+        : kind === "yes"
+          ? bare
+            ? "unchanged"
+            : "edited"
+          : undefined;
+  return {
+    text: parts.join("\n"),
+    outcome,
+    rewriting,
+    canAskAgain,
+    again,
+    hasRewrite: rewrite !== null,
+    /** "Change the text" alone tells an agent nothing. */
+    needsWords: kind === "edit" && rewrite === null && bare,
+    onlyRemarks: !draft.choice && !comment && remarks.length > 0 && rewrite === null,
+  };
+}
+
+/** Whether a waiting question is one this obstacle is about, by a name they share. */
+export function sharesSubject(
+  blocker: Pick<Blocker, "title" | "detail">,
+  question: string,
+  company: string,
+): boolean {
+  const words = (text: string) => new Set(text.toLowerCase().match(/[\p{L}]{6,}/gu));
+  const own = words(company);
+  const about = words(question);
+  return [...words(`${blocker.title} ${blocker.detail}`)].some(
+    (word) => about.has(word) && !own.has(word),
+  );
+}

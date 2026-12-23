@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
@@ -7,7 +8,7 @@ import {
 } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
-import { ArrowUpRightIcon, GitCommitHorizontalIcon, SendIcon } from "lucide-react";
+import { ArrowUpRightIcon, CheckIcon, GitCommitHorizontalIcon, SendIcon } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { useAssetUrlState } from "~/assets/assetUrls";
 import { ExpandedImageDialog } from "~/components/chat/ExpandedImageDialog";
@@ -24,16 +25,17 @@ import {
 import { useEnvironmentQuery } from "~/state/query";
 import { reviewEnvironment } from "~/state/review";
 import { useEnvironmentScope } from "~/state/session";
-import { threadEnvironment } from "~/state/threads";
+import { environmentThreadDetails, threadEnvironment } from "~/state/threads";
 import { useOrchestrationCommand } from "~/state/use-orchestration-command";
 import { buildThreadRouteParams } from "~/threadRoutes";
+import { dayOffset, lastQuestion } from "./board";
 import { gitBlobId } from "./decisions";
+import { FounderMarkdown } from "./FounderMarkdown";
 import type { Project } from "./scope";
 
-export { FounderMarkdown } from "./FounderMarkdown";
+export { FounderMarkdown };
 
 export type Thread = EnvironmentThreadShell;
-export const card = "min-w-0 space-y-3 rounded-xl border border-border bg-card p-4 wrap-anywhere";
 export const muted = "text-xs leading-relaxed text-muted-foreground";
 
 export function useOpenThread() {
@@ -88,6 +90,7 @@ export function SpeechTextarea({
   placeholder,
   disabled,
   rows = 2,
+  autoFocus = false,
   textareaRef: externalRef,
 }: {
   environmentId: EnvironmentId;
@@ -99,6 +102,7 @@ export function SpeechTextarea({
   placeholder: string;
   disabled?: boolean | undefined;
   rows?: number | undefined;
+  autoFocus?: boolean | undefined;
   textareaRef?: React.RefObject<HTMLTextAreaElement | null> | undefined;
 }) {
   const internalRef = useRef<HTMLTextAreaElement | null>(null);
@@ -118,10 +122,11 @@ export function SpeechTextarea({
       <div className="flex items-start gap-2">
         <div className="min-w-0 flex-1">
           <TextFieldDictationCover speech={speech}>
-            <div className="rounded-lg border border-muted-foreground/65 bg-background/90 transition-colors focus-within:border-foreground focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring/30">
+            <div className="[&_textarea]:resize-none rounded-lg border border-muted-foreground/65 bg-background/90 transition-colors focus-within:border-foreground focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring/30">
               <Textarea
                 ref={textareaRef}
                 aria-label={label}
+                autoFocus={autoFocus}
                 rows={rows}
                 unstyled
                 placeholder={placeholder}
@@ -138,61 +143,69 @@ export function SpeechTextarea({
   );
 }
 
-export function ThreadReply({
-  thread,
-  context,
-  choices,
-  initialText,
-}: {
-  thread: Thread;
-  context?: string;
-  choices?: readonly string[] | undefined;
-  initialText?: string | undefined;
-}) {
-  const gt = useGT();
-  const canSend = useEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope);
+/** Sends a message to an agent's thread. Resolves to whether T3 accepted it. */
+export function useSendToThread() {
   const send = useOrchestrationCommand(threadEnvironment.startTurn);
-  const [text, setText] = useState(initialText ?? "");
-  const [status, setStatus] = useState<"idle" | "sending" | "sent" | "failed">("idle");
-  const disabled = !canSend || status === "sending";
-  async function submit(message: string) {
-    if (disabled || !message.trim()) return;
-    setStatus("sending");
+  return async (thread: Thread, text: string, options?: { readonly queue?: boolean }) => {
     const result = await send({
       environmentId: thread.environmentId,
       input: {
         threadId: thread.id,
         runtimeMode: thread.runtimeMode,
         interactionMode: thread.interactionMode,
-        message: {
-          role: "user",
-          messageId: newMessageId(),
-          text: context ? context + "\n" + message.trim() : message.trim(),
-          attachments: [],
-        },
-        dispatchMode: !context ? "queue" : thread.runtime?.activeRunId ? "steer" : "auto",
+        message: { role: "user", messageId: newMessageId(), text, attachments: [] },
+        dispatchMode: options?.queue ? "queue" : thread.runtime?.activeRunId ? "steer" : "auto",
         createdAt: new Date().toISOString(),
       },
     });
-    if (result._tag === "Success") setText("");
-    setStatus(result._tag === "Success" ? "sent" : "failed");
+    return result._tag === "Success";
+  };
+}
+
+/** A reply to a request that came without a decision file; `context` names it for the agent. */
+export function ThreadReply({
+  thread,
+  context,
+  direct = false,
+  choices = [],
+  draft,
+  onDraft,
+}: {
+  thread: Thread;
+  context?: string;
+  /** The conversation is open and his message is the answer itself, so it needs no reference. */
+  direct?: boolean | undefined;
+  choices?: readonly string[] | undefined;
+  /** Kept by the page, so looking elsewhere does not lose it. */
+  draft: string;
+  onDraft: (text: string) => void;
+}) {
+  const gt = useGT();
+  const canSend = useEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope);
+  const send = useSendToThread();
+  const text = draft;
+  const setText = onDraft;
+  const [status, setStatus] = useState<SendStatus>("idle");
+  const disabled = !canSend || status === "sending";
+  async function submit() {
+    if (disabled || !text.trim()) return;
+    setStatus("sending");
+    const ok = await send(thread, context ? `${context}\n${text.trim()}` : text.trim(), {
+      queue: !context && !direct,
+    });
+    if (ok) setText("");
+    setStatus(ok ? "sent" : "failed");
   }
-  const action = !context ? gt`Queue reply` : choices ? gt`Send reply` : gt`Send`;
   return (
     <div className="space-y-2">
-      {!context && (
-        <p className={muted}>
-          <T>A note is queued separately. It does not answer this request.</T>
-        </p>
-      )}
-      {choices && choices.length > 0 && (
+      {choices.length > 0 && (
         <div className="flex flex-wrap gap-2">
           {choices.map((choice) => (
             <Button
               key={choice}
               size="sm-multiline"
               variant={text.trim() === choice ? "default" : "outline"}
-              disabled={disabled || status === "sent"}
+              disabled={disabled}
               onClick={() => {
                 setText(choice);
                 setStatus("idle");
@@ -207,8 +220,12 @@ export function ThreadReply({
         environmentId={thread.environmentId}
         projectId={thread.projectId}
         ownerKey={`founder-reply:${thread.environmentId}:${thread.id}:${context ?? "note"}`}
-        label={action}
-        placeholder={choices ? gt`Or write a custom reply…` : gt`Write a note…`}
+        label={context || direct ? gt`Your answer` : gt`Note to the agent`}
+        placeholder={
+          context || direct
+            ? gt`Write or dictate your answer…`
+            : gt`Add a note (does not answer the request)…`
+        }
         value={text}
         onChange={(next) => {
           setText(next);
@@ -217,22 +234,132 @@ export function ThreadReply({
         disabled={disabled}
       />
       <div className="flex flex-wrap items-center gap-2">
-        <Button size="sm" disabled={disabled || !text.trim()} onClick={() => void submit(text)}>
+        <Button
+          size="sm"
+          variant={text.trim() ? "default" : "outline"}
+          disabled={disabled || !text.trim()}
+          onClick={() => void submit()}
+        >
           <SendIcon />
-          {action}
+          {gt`Send`}
         </Button>
-        <span className={muted} role="status">
-          {!canSend
-            ? gt`Read only`
-            : status === "sent"
-              ? gt`Sent to thread`
-              : status === "failed"
-                ? gt`Check the thread before retrying.`
-                : null}
-        </span>
+        <SendState status={canSend ? status : "readonly"} thread={thread} />
       </div>
     </div>
   );
+}
+
+export type SendStatus = "idle" | "sending" | "sent" | "failed";
+
+export function SendState({
+  status,
+  thread,
+}: {
+  status: SendStatus | "readonly";
+  thread?: Thread | undefined;
+}) {
+  return (
+    <span
+      className={`text-xs leading-relaxed ${status === "failed" ? "text-warning" : "text-muted-foreground"}`}
+      role="status"
+    >
+      {status === "readonly" ? (
+        <T>This connection is read only.</T>
+      ) : status === "failed" ? (
+        <T>Not confirmed. Check the conversation before you send again.</T>
+      ) : status === "sent" && thread ? (
+        <span className="inline-flex items-center gap-1">
+          <CheckIcon className="size-3.5 text-success" />
+          <T>Sent to</T> <OpenThread thread={thread} title={thread.title} inline />
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
+/** "16 days", "3 hours": how long something has waited or run. */
+export function useDuration() {
+  const gt = useGT();
+  return (ms: number): string => {
+    const minutes = Math.max(0, Math.round(ms / 60_000));
+    if (minutes < 1) return gt`under a minute`;
+    if (minutes < 60) return minutes === 1 ? gt`1 minute` : gt`${{ n: minutes }} minutes`;
+    const hours = Math.round(minutes / 60);
+    if (hours < 36) return hours === 1 ? gt`1 hour` : gt`${{ n: hours }} hours`;
+    return gt`${{ n: Math.round(hours / 24) }} days`;
+  };
+}
+
+/** "Today", "Yesterday", "Mon 21 Dec". */
+export function useDayLabel(now: number) {
+  const gt = useGT();
+  return (ms: number): string => {
+    const offset = dayOffset(ms, now);
+    if (offset === 0) return gt`Today`;
+    if (offset === -1) return gt`Yesterday`;
+    if (offset === 1) return gt`Tomorrow`;
+    return new Date(ms).toLocaleDateString(undefined, {
+      weekday: "short",
+      day: "numeric",
+      month: "short",
+    });
+  };
+}
+
+export function clockTime(ms: number): string {
+  return new Date(ms).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+}
+
+/** The agent's last message: undefined while it loads, null when it never wrote one. */
+function useLastMessage(thread: Thread): string | null | undefined {
+  const detail = useAtomValue(
+    environmentThreadDetails.threadAtom(scopeThreadRef(thread.environmentId, thread.id)),
+  );
+  if (!detail) return undefined;
+  const last = detail.projection.messages.findLast(
+    (message) => message.role === "assistant" && message.text.trim(),
+  );
+  return last?.text.trim() ?? null;
+}
+
+/** What the agent wrote when it finished. Loads only where it is shown. */
+export function ThreadReport({ thread }: { thread: Thread }) {
+  const text = useLastMessage(thread);
+  if (text === undefined) {
+    return (
+      <p className={muted}>
+        <T>Loading the message…</T>
+      </p>
+    );
+  }
+  return text ? (
+    <FounderMarkdown
+      text={text}
+      cwd={thread.worktreePath ?? undefined}
+      environmentId={thread.environmentId}
+    />
+  ) : (
+    <p className={muted}>
+      <T>No written report. Open the conversation to see the work.</T>
+    </p>
+  );
+}
+
+/** Reads the question an open conversation ended on, once its last message has loaded. */
+export function OpenTurnReader({
+  thread,
+  report,
+}: {
+  thread: Thread;
+  report: (question: string | null) => void;
+}) {
+  const publish = useEffectEvent(report);
+  const text = useLastMessage(thread);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- lift a live thread's last question into the queue
+  useEffect(() => {
+    if (text !== undefined) publish(text === null ? null : lastQuestion(text));
+  }, [text]);
+  return null;
 }
 
 async function fetchHashedImage(

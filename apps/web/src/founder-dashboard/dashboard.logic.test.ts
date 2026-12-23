@@ -1,7 +1,6 @@
 import {
   EnvironmentId,
   ProjectId,
-  RunId,
   RuntimeRequestId,
   ScheduledTaskId,
   ThreadId,
@@ -57,10 +56,9 @@ import {
   operationPage,
   originThread,
   planOperationReads,
-  resolveDecisionRoute,
+  resolveReplyRoute,
   selectActiveJobs,
   selectThreads,
-  sinceLastVisit,
   waiting,
 } from "./scope";
 
@@ -266,29 +264,6 @@ describe("live threads", () => {
         { choice: { customAnswer: "Wait" } },
       ),
     ).toBeNull();
-  });
-
-  it("counts completed threads and record changes strictly after the visit", () => {
-    const run = {
-      runId: RunId.make("r"),
-      status: "completed" as const,
-      requestedAt: null,
-      startedAt: null,
-      completedAt: at,
-      assistantMessageId: null,
-    };
-    expect(sinceLastVisit(null, [], [])).toBeNull();
-    expect(sinceLastVisit(Date.parse(at), [{ latestRun: run }], [{ at }])).toEqual({
-      completed: 0,
-      changed: 0,
-    });
-    expect(
-      sinceLastVisit(
-        Date.parse(at) - 1,
-        [{ latestRun: run }, { latestRun: { ...run, status: "failed" } }],
-        [{ at }],
-      ),
-    ).toEqual({ completed: 1, changed: 1 });
   });
 
   it("merges multi-machine copies of one company group without merging across companies", () => {
@@ -1150,7 +1125,7 @@ describe("v2 decisions, live timers, blob receipts & provenance merge", () => {
     expect(replyWithOutcome).toContain("If this isn't yours, pass it to the lead.");
   });
 
-  it("routes silent decision replies in strict 5-step priority order and queues fallback safely", () => {
+  it("finds where a reply goes without asking him, and says when it is a guess", () => {
     const mkThread = (id: string, title: string, extra: Record<string, unknown> = {}) => ({
       id: ThreadId.make(id),
       environmentId: envAsus,
@@ -1197,61 +1172,41 @@ describe("v2 decisions, live timers, blob receipts & provenance merge", () => {
       parseRecordedLeadThread("# Klarkladde Lead\n- **Lead thread:** `asus/t-lead`\n"),
     ).toEqual({ environmentId: "asus", threadId: "t-lead" });
 
-    // 1. One-off override beats origin & lead
-    expect(
-      resolveDecisionRoute({
-        origin: { environmentId: envAsus, threadId: tOrigin.id },
-        members: [member],
-        recordedLead: { environmentId: envAsus, threadId: tLead.id },
-        oneOffOverride: { environmentId: envAsus, threadId: tOverride.id },
-        savedOverride: null,
-      }),
-    ).toMatchObject({ thread: tOverride, source: "override", dispatchMode: "auto" });
+    const lead = { environmentId: envAsus, threadId: tLead.id };
+    const origin = { environmentId: envAsus, threadId: tOrigin.id };
+    const members = [member];
 
-    // 2. Origin beats lead
+    // The conversation he started writing to, then where the question came from, then the lead.
     expect(
-      resolveDecisionRoute({
-        origin: { environmentId: envAsus, threadId: tOrigin.id },
-        members: [member],
-        recordedLead: { environmentId: envAsus, threadId: tLead.id },
-        oneOffOverride: null,
-        savedOverride: null,
+      resolveReplyRoute({
+        origin,
+        members,
+        recordedLead: lead,
+        held: { environmentId: envAsus, threadId: tOverride.id },
       }),
-    ).toMatchObject({ thread: tOrigin, source: "origin", dispatchMode: "auto" });
+    ).toEqual({ thread: tOverride, guessed: false });
+    expect(resolveReplyRoute({ origin, members, recordedLead: lead, held: null })).toEqual({
+      thread: tOrigin,
+      guessed: false,
+    });
+    expect(resolveReplyRoute({ origin: null, members, recordedLead: lead, held: null })).toEqual({
+      thread: tLead,
+      guessed: false,
+    });
 
-    // 3. Recorded lead catches unbound legacy decisions silently
+    // A title never makes a thread the lead (FORK.md): without a recorded one it is a guess.
+    const only = (threads: (typeof member)["threads"]) => [{ project: member.project, threads }];
     expect(
-      resolveDecisionRoute({
-        origin: null,
-        members: [member],
-        recordedLead: { environmentId: envAsus, threadId: tLead.id },
-        oneOffOverride: null,
-        savedOverride: null,
-      }),
-    ).toMatchObject({ thread: tLead, source: "lead", dispatchMode: "auto" });
+      resolveReplyRoute({ origin: null, members: only([tLead]), recordedLead: null, held: null }),
+    ).toEqual({ thread: tLead, guessed: true });
 
-    // 3b. A thread titled "<Company> CEO" without explicit recordedLead NEVER routes as "lead" (FORK.md)
-    expect(
-      resolveDecisionRoute({
-        origin: null,
-        members: [{ project: member.project, threads: [tLead] }],
-        recordedLead: null,
-        oneOffOverride: null,
-        savedOverride: null,
-      }),
-    ).toMatchObject({ thread: tLead, source: "fallback", dispatchMode: "queue" });
-
-    // 5. Fallback skips subagents & settled threads and MUST use dispatchMode: "queue"
+    // Newest open before newest finished, and never a helper.
     const onlyOther = mkThread("t-other", "Website fixes", { updatedAt: "2026-12-22T11:00:00Z" });
-    expect(
-      resolveDecisionRoute({
-        origin: null,
-        members: [{ project: member.project, threads: [tSubagent, tSettled, onlyOther] }],
-        recordedLead: null,
-        oneOffOverride: null,
-        savedOverride: null,
-      }),
-    ).toMatchObject({ thread: onlyOther, source: "fallback", dispatchMode: "queue" });
+    const guess = (threads: (typeof member)["threads"]) =>
+      resolveReplyRoute({ origin: null, members: only(threads), recordedLead: null, held: null });
+    expect(guess([tSubagent, tSettled, onlyOther])?.thread).toBe(onlyOther);
+    expect(guess([tSubagent, tSettled])?.thread).toBe(tSettled);
+    expect(guess([tSubagent])).toBeNull();
   });
 
   it("rolls up active subagents and multi-level delegated children onto top-level jobs in Teams", () => {
@@ -1349,7 +1304,7 @@ describe("v2 decisions, live timers, blob receipts & provenance merge", () => {
     });
   });
 
-  it("ranks Attention Queue into 4 tiers with anti-inflation and single-company priority tie-breaking", () => {
+  it("groups the queue by the attention an item takes, due items first, broken files apart", () => {
     const now = Date.parse("2026-12-22T12:00:00Z");
     const mkEntry = (
       id: string,
@@ -1402,31 +1357,34 @@ describe("v2 decisions, live timers, blob receipts & provenance merge", () => {
     });
     const errand = mkEntry("d-errand", { kind: "errand", readyAt: "2026-12-19T08:00:00Z" });
     const prepared = mkEntry("d-prepared", { status: "prepared" });
+    const conflicted = { ...mkEntry("d-conflict", {}), conflict: [] };
 
     const queueSingle = buildAttentionQueue({
       spaces: [],
-      decisions: [bareUrgent, errand, blockerP2, blockerP1, dueSoon, prepared],
+      decisions: [bareUrgent, errand, blockerP2, blockerP1, dueSoon, prepared, conflicted],
       pending: [],
       tasksByEnv: {},
       offlineEnvs: new Map(),
+      openTurns: [],
       snoozes: {},
       sentReceipts: {},
       now,
       singleCompany: true,
     });
 
-    // Prepared excluded from waiting queue; bare urgent stays in review_drafts (anti-inflation!)
+    // An agent calling its own post urgent changes nothing; only a real date does.
     expect(queueSingle.prepared).toHaveLength(1);
+    expect(queueSingle.broken.map((entry) => entry.decision.id)).toEqual(["d-conflict"]);
     expect(
       queueSingle.items.map(
-        (i) => `${i.tier}:${i.kind === "decision" ? i.entry.decision.id : i.key}`,
+        (i) => `${i.need}:${i.kind === "decision" ? i.entry.decision.id : i.key}`,
       ),
     ).toEqual([
-      "act_now:d-due",
+      "decide:d-due",
       "decide:d-block-p1",
       "decide:d-block-p2",
-      "review_drafts:d-bare-urgent",
-      "only_you:d-errand",
+      "approve:d-bare-urgent",
+      "do:d-errand",
     ]);
 
     // In All view (singleCompany: false), priority does NOT cross-company rank -> oldest readyAt wins
@@ -1436,6 +1394,7 @@ describe("v2 decisions, live timers, blob receipts & provenance merge", () => {
       pending: [],
       tasksByEnv: {},
       offlineEnvs: new Map(),
+      openTurns: [],
       snoozes: {},
       sentReceipts: {},
       now,

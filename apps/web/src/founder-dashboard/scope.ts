@@ -6,6 +6,7 @@ import {
   resolveThreadListStatus,
   waitsOnlyOnUserAction,
 } from "@t3tools/client-runtime/state/thread-status";
+import { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
 import { isListedThreadLineage, type EnvironmentId, type ScheduledTask } from "@t3tools/contracts";
 import {
   evaluateLiveTimer,
@@ -80,23 +81,6 @@ function decisionOriginThread<T extends Owner & { id: string }>(
   if (origin.environmentId && origin.environmentId !== project.environmentId) return undefined;
   if (origin.projectId && origin.projectId !== project.id) return undefined;
   return threads.find((thread) => thread.id === origin.threadId && belongsTo(thread, project));
-}
-
-export function sinceLastVisit(
-  previous: number | null,
-  threads: readonly Pick<EnvironmentThreadShell, "latestRun">[],
-  rows: readonly Pick<Outbound, "at">[],
-) {
-  if (previous === null) return null;
-  return {
-    completed: threads.filter(
-      ({ latestRun }) =>
-        latestRun?.status === "completed" &&
-        latestRun.completedAt &&
-        Date.parse(latestRun.completedAt) > previous,
-    ).length,
-    changed: rows.filter((item) => Date.parse(item.at) > previous).length,
-  };
 }
 
 // A directory listing has no mtime. Prefer newly seen files, then dated operation IDs.
@@ -418,6 +402,7 @@ export interface CompanyPlanSummary<
   readonly recordedLead: DecisionOrigin | null;
   readonly leadThread: TSpace["threads"][number] | undefined;
   readonly primarySpace: TSpace | undefined;
+  readonly members: readonly TSpace[];
 }
 
 function metricsFreshness(metrics: readonly Metric[]) {
@@ -575,6 +560,7 @@ export function mergeCompanyPlans<
       recordedLead,
       leadThread,
       primarySpace: loaded[0] ?? members[0],
+      members,
     };
   });
 }
@@ -594,7 +580,7 @@ type RoutableThread = {
   readonly handoff?: EnvironmentThreadShell["handoff"];
 };
 
-export function isEligibleReplyThread(thread: RoutableThread): boolean {
+function isEligibleReplyThread(thread: RoutableThread): boolean {
   if (thread.archivedAt != null) return false;
   if (thread.deletedAt != null) return false;
   if (thread.settledOverride === "settled") return false;
@@ -625,63 +611,41 @@ function findStandingLeadThread<T extends RoutableThread>(
   return undefined;
 }
 
-export interface ResolvedDecisionRoute<T extends RoutableThread> {
-  readonly thread: T | undefined;
-  readonly source: "override" | "origin" | "lead" | "saved" | "fallback" | "none";
-  readonly dispatchMode: "auto" | "queue";
-}
-
-// Priority: 1 one-off override, 2 origin, 3 recorded lead, 4 saved override, 5 newest active (queued).
-export function resolveDecisionRoute<T extends RoutableThread>(input: {
+/**
+ * Where something he writes goes, without ever asking him: the conversation the question came from,
+ * else the company's lead, else its newest open conversation, else its newest finished one, which a
+ * message reopens. The last two are guesses, so they are queued with a note to pass it on.
+ */
+export function resolveReplyRoute<T extends RoutableThread>(input: {
   readonly origin: DecisionOrigin | null;
   readonly members: readonly { readonly project: Project; readonly threads: readonly T[] }[];
   readonly recordedLead: DecisionOrigin | null;
-  readonly oneOffOverride: { readonly environmentId: string; readonly threadId: string } | null;
-  readonly savedOverride: { readonly environmentId: string; readonly threadId: string } | null;
-}): ResolvedDecisionRoute<T> {
-  const allThreads = input.members.flatMap((m) => m.threads);
-  const eligible = allThreads.filter(isEligibleReplyThread);
+  /** The conversation an answer was started for. */
+  readonly held: { readonly environmentId: string; readonly threadId: string } | null;
+}): { readonly thread: T; readonly guessed: boolean } | null {
+  const threads = input.members.flatMap((member) => member.threads);
+  const open = threads.filter(isEligibleReplyThread);
+  const find = (ref: DecisionOrigin | null) =>
+    ref
+      ? open.find(
+          (thread) =>
+            thread.id === ref.threadId &&
+            (!ref.environmentId || thread.environmentId === ref.environmentId) &&
+            (!ref.projectId || thread.projectId === ref.projectId),
+        )
+      : undefined;
+  const newest = (candidates: readonly T[]) =>
+    candidates.toSorted((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""))[0];
 
-  const findScoped = (
-    ref: { readonly environmentId?: string; readonly threadId: string } | null,
-  ) => {
-    if (!ref?.threadId) return undefined;
-    return eligible.find(
-      (t) => t.id === ref.threadId && (!ref.environmentId || t.environmentId === ref.environmentId),
-    );
-  };
-
-  if (input.oneOffOverride) {
-    const hit = findScoped(input.oneOffOverride);
-    if (hit) return { thread: hit, source: "override", dispatchMode: "auto" };
-  }
-
-  if (input.origin) {
-    const hit = eligible.find(
-      (t) =>
-        t.id === input.origin!.threadId &&
-        (!input.origin!.environmentId || t.environmentId === input.origin!.environmentId) &&
-        (!input.origin!.projectId || t.projectId === input.origin!.projectId),
-    );
-    if (hit) return { thread: hit, source: "origin", dispatchMode: "auto" };
-  }
-
-  const lead = findStandingLeadThread(input.recordedLead, input.members);
-  if (lead) return { thread: lead, source: "lead", dispatchMode: "auto" };
-
-  if (input.savedOverride) {
-    const hit = findScoped(input.savedOverride);
-    if (hit) return { thread: hit, source: "saved", dispatchMode: "auto" };
-  }
-
-  if (eligible.length > 0) {
-    const newest = [...eligible].sort((a, b) =>
-      (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""),
-    )[0];
-    if (newest) return { thread: newest, source: "fallback", dispatchMode: "queue" };
-  }
-
-  return { thread: undefined, source: "none", dispatchMode: "queue" };
+  const known =
+    find(input.held) ??
+    find(input.origin) ??
+    findStandingLeadThread(input.recordedLead, input.members);
+  if (known) return { thread: known, guessed: false };
+  const guess =
+    newest(open) ??
+    newest(threads.filter((thread) => isEligibleReplyThread({ ...thread, settledOverride: null })));
+  return guess ? { thread: guess, guessed: true } : null;
 }
 
 export interface ActiveJobRow {
@@ -817,7 +781,8 @@ export function selectActiveJobs<
   return { jobs, orphanHelperCount };
 }
 
-export type AttentionTier = "act_now" | "decide" | "review_drafts" | "only_you";
+/** What kind of attention an item takes: reply so an agent can go on, choose, approve, or do. */
+export type NeedKind = "answer" | "decide" | "approve" | "do";
 
 export type AttentionItem<
   TSpace extends {
@@ -831,19 +796,23 @@ export type AttentionItem<
       readonly key: string;
       readonly groupKey: string;
       readonly companyName: string;
-      readonly tier: AttentionTier;
+      readonly need: NeedKind;
+      readonly urgent: boolean;
       readonly deadlineMs: number | null;
       readonly readyMs: number;
       readonly priority: number | null;
       readonly reason: AttentionReason | null;
       readonly entry: MergedDecisionEntry<TSpace>;
+      /** Finished work of the same kind the agents hold back until this is answered. */
+      readonly holdsBack: number;
     }
   | {
       readonly kind: "pending";
       readonly key: string;
       readonly groupKey: string;
       readonly companyName: string;
-      readonly tier: AttentionTier;
+      readonly need: NeedKind;
+      readonly urgent: boolean;
       readonly deadlineMs: number | null;
       readonly readyMs: number;
       readonly priority: number | null;
@@ -857,27 +826,24 @@ export type AttentionItem<
       readonly key: string;
       readonly groupKey: string;
       readonly companyName: string;
-      readonly tier: AttentionTier;
+      readonly need: NeedKind;
+      readonly urgent: boolean;
       readonly deadlineMs: number | null;
       readonly readyMs: number;
       readonly priority: number | null;
       readonly reason: AttentionReason | null;
       readonly space: TSpace;
       readonly thread: EnvironmentThreadShell;
-      readonly linkedDecisionId: string | undefined;
+      /** What an agent asked as it finished and left the conversation open. Null for a formal request. */
+      readonly question: string | null;
     };
 
 export type AttentionReason =
-  | { readonly kind: "conflict" }
-  | { readonly kind: "repair" }
   | { readonly kind: "overdue" }
   | { readonly kind: "due_today" }
   | { readonly kind: "due_tomorrow" }
   | { readonly kind: "due_date"; readonly date: string }
-  | { readonly kind: "blocks"; readonly target: string }
-  | { readonly kind: "deadline"; readonly text: string }
-  | { readonly kind: "waiting_on_you" }
-  | { readonly kind: "agent_stopped" };
+  | { readonly kind: "deadline"; readonly text: string };
 
 const FORTY_EIGHT_HOURS_MS = 48 * 3_600_000;
 
@@ -892,9 +858,68 @@ function dueAttentionReason(dueMs: number, now: number): AttentionReason {
   };
 }
 
+const NEED_ORDER: Record<NeedKind, number> = { answer: 0, decide: 1, approve: 2, do: 3 };
+
+export interface OpenTurn<TSpace> {
+  readonly space: TSpace;
+  readonly thread: EnvironmentThreadShell;
+  /** The question the agent ended on, or null when it only reported. */
+  readonly question: string | null;
+}
+
 /**
- * One canonical Attention Queue selector feeding BOTH the `Now` tab badge, company switcher
- * waiting counts, and the ranked 4-tier master-detail list.
+ * Conversations an agent finished and left open. Agents settle theirs once nothing is left, so an
+ * open one he has written in may wait for him. Pinned and standing ones (a lead's, one a schedule
+ * writes to) are open on purpose, and one behind a decision file is asked there.
+ */
+export function findOpenTurns<
+  TSpace extends { readonly threads: readonly EnvironmentThreadShell[] },
+>(input: {
+  readonly spaces: readonly TSpace[];
+  readonly standing: ReadonlySet<string>;
+  readonly now: number;
+}): { readonly space: TSpace; readonly thread: EnvironmentThreadShell }[] {
+  const now = new Date(input.now).toISOString();
+  const seen = new Set<string>();
+  return input.spaces.flatMap((space) =>
+    space.threads.flatMap((thread) => {
+      const key = `${thread.environmentId}:${thread.id}`;
+      const open =
+        !seen.has(key) &&
+        !waiting(thread) &&
+        isEligibleReplyThread(thread) &&
+        !thread.pinnedAt &&
+        !input.standing.has(thread.id) &&
+        thread.latestUserAuthoredMessageAt !== null &&
+        thread.latestRun?.status === "completed" &&
+        Number.isFinite(Date.parse(thread.latestRun.completedAt ?? "")) &&
+        !thread.runtime?.activeRunId &&
+        !thread.runningSubagentCount &&
+        thread.pendingBackgroundTasks.length === 0 &&
+        !thread.source.latestRunQuiet &&
+        !effectiveSnoozed(thread, { now });
+      seen.add(key);
+      return open ? [{ space, thread }] : [];
+    }),
+  );
+}
+
+/** Something finished that he only has to look at and say yes to, as opposed to a choice. */
+function isReadyWork(decision: ParsedDecision) {
+  return (
+    decision.artifact !== null ||
+    decision.images.length > 0 ||
+    decision.copies.length > 0 ||
+    decision.preview !== null ||
+    /\b(?:godkend|approve)\b/i.test(decision.title) ||
+    decision.asks.some((ask) => ask.artifact || ask.copy || (ask.images?.length ?? 0) > 0)
+  );
+}
+
+/**
+ * The one queue behind the counts, the Overview and Needs you. Items group by the kind of attention
+ * they take. A group holding something due comes first. A decision file nobody can act on (unreadable,
+ * or different on two machines) is the agents' to repair, so it is returned apart as `broken`.
  */
 export function buildAttentionQueue<
   TSpace extends {
@@ -915,6 +940,7 @@ export function buildAttentionQueue<
   }[];
   readonly tasksByEnv: Readonly<Record<string, readonly ScheduledTask[] | null>>;
   readonly offlineEnvs: ReadonlyMap<string, string>;
+  readonly openTurns: readonly OpenTurn<TSpace>[];
   readonly snoozes: Readonly<Record<string, number>>;
   readonly sentReceipts: Readonly<Record<string, number>>;
   readonly now: number;
@@ -922,6 +948,7 @@ export function buildAttentionQueue<
 }) {
   const items: AttentionItem<TSpace>[] = [];
   const prepared: MergedDecisionEntry<TSpace>[] = [];
+  const broken: MergedDecisionEntry<TSpace>[] = [];
   const parked: {
     readonly entry: MergedDecisionEntry<TSpace>;
     readonly reason: "snoozed" | "sent";
@@ -929,17 +956,14 @@ export function buildAttentionQueue<
   }[] = [];
 
   const openDecisions = input.decisions.filter((d) => isOpenDecision(d.decision.state));
-  const boundDecisionByThread = new Map<string, string>();
-
   for (const entry of openDecisions) {
-    if (entry.thread) {
-      boundDecisionByThread.set(
-        JSON.stringify([entry.thread.environmentId, entry.thread.id]),
-        entry.decision.id,
-      );
-    }
     if (entry.decision.state === "prepared") {
       prepared.push(entry);
+      continue;
+    }
+
+    if (entry.conflict || entry.decision.parseError) {
+      broken.push(entry);
       continue;
     }
 
@@ -979,31 +1003,17 @@ export function buildAttentionQueue<
       dueMs !== null && timerMs !== null ? Math.min(dueMs, timerMs) : (dueMs ?? timerMs);
     const dueSoon = deadlineMs !== null && deadlineMs - input.now <= FORTY_EIGHT_HOURS_MS;
 
-    const hasVisualDraft =
-      Boolean(entry.decision.artifact) ||
-      entry.decision.images.length > 0 ||
-      entry.decision.copies.some((c) => /social-media\/queue\//i.test(c.path));
-
-    let tier: AttentionTier;
-    if (dueSoon || Boolean(entry.conflict) || Boolean(entry.decision.parseError)) {
-      tier = "act_now";
-    } else if (entry.decision.kind === "errand") {
-      tier = "only_you";
-    } else if (entry.decision.blocks || !hasVisualDraft) {
-      tier = "decide";
-    } else {
-      tier = "review_drafts";
-    }
-
-    const reason: AttentionReason | null = entry.conflict
-      ? { kind: "conflict" }
-      : entry.decision.parseError
-        ? { kind: "repair" }
-        : dueSoon && deadlineMs !== null
-          ? dueAttentionReason(deadlineMs, input.now)
-          : entry.decision.blocks
-            ? { kind: "blocks", target: entry.decision.blocks }
-            : null;
+    // With a newer unsent version there is nothing to approve yet, only agents to answer.
+    const need: NeedKind =
+      entry.decision.kind === "errand"
+        ? "do"
+        : entry.decision.draft
+          ? "answer"
+          : isReadyWork(entry.decision)
+            ? "approve"
+            : "decide";
+    const reason =
+      dueSoon && deadlineMs !== null ? dueAttentionReason(deadlineMs, input.now) : null;
 
     const readyMsRaw = entry.decision.readyAt ? Date.parse(entry.decision.readyAt) : NaN;
     items.push({
@@ -1011,30 +1021,44 @@ export function buildAttentionQueue<
       key: `decision:${entry.groupKey}:${entry.decision.id}`,
       groupKey: entry.groupKey,
       companyName: entry.companyName,
-      tier,
+      need,
+      urgent: dueSoon,
       deadlineMs,
       readyMs: Number.isFinite(readyMsRaw) ? readyMsRaw : Number.MAX_SAFE_INTEGER,
       priority: entry.decision.priority,
       reason,
       entry,
+      holdsBack: 0,
     });
+  }
+
+  // Counted once, on the oldest question of that kind: answering it is what gets the rest moving.
+  for (const held of prepared) {
+    const first = items
+      .filter(
+        (item) =>
+          item.kind === "decision" &&
+          item.groupKey === held.groupKey &&
+          held.decision.lane !== null &&
+          item.entry.decision.lane === held.decision.lane,
+      )
+      .toSorted((a, b) => a.readyMs - b.readyMs)[0];
+    if (first?.kind !== "decision") continue;
+    items[items.indexOf(first)] = { ...first, holdsBack: first.holdsBack + 1 };
   }
 
   for (const p of input.pending) {
     const dlRaw = p.item.deadline ? Date.parse(p.item.deadline) : NaN;
     const dlMs = Number.isFinite(dlRaw) ? dlRaw : null;
     const dueSoon = dlMs !== null && dlMs - input.now <= FORTY_EIGHT_HOURS_MS;
-    const tier: AttentionTier = dueSoon
-      ? "act_now"
-      : p.item.kind === "errand"
-        ? "only_you"
-        : "decide";
+    const need: NeedKind = p.item.kind === "errand" ? "do" : "decide";
     items.push({
       kind: "pending",
       key: `pending:${p.space.groupKey}:${p.item.ref}:${p.item.version ?? 0}`,
       groupKey: p.space.groupKey,
       companyName: p.space.groupName,
-      tier,
+      need,
+      urgent: dueSoon,
       deadlineMs: dlMs,
       readyMs: Number.MAX_SAFE_INTEGER,
       priority: null,
@@ -1058,33 +1082,49 @@ export function buildAttentionQueue<
         key: `thread:${thread.environmentId}:${thread.id}`,
         groupKey: space.groupKey,
         companyName: space.groupName,
-        tier: userActionOnly ? "only_you" : "act_now",
+        need: userActionOnly ? "do" : "answer",
+        urgent: false,
         deadlineMs: null,
         readyMs: Number.isFinite(waitMs) ? waitMs : Number.MAX_SAFE_INTEGER,
         priority: null,
-        reason: userActionOnly ? { kind: "waiting_on_you" } : { kind: "agent_stopped" },
+        reason: null,
         space,
         thread,
-        linkedDecisionId: boundDecisionByThread.get(tk),
+        question: null,
       });
     }
   }
+  for (const { space, thread, question } of input.openTurns) {
+    if (question === null) continue;
+    items.push({
+      kind: "thread",
+      key: `thread:${thread.environmentId}:${thread.id}`,
+      groupKey: space.groupKey,
+      companyName: space.groupName,
+      need: "answer",
+      urgent: false,
+      deadlineMs: null,
+      readyMs: Date.parse(thread.latestRun?.completedAt ?? thread.updatedAt),
+      priority: null,
+      reason: null,
+      space,
+      thread,
+      question,
+    });
+  }
 
-  const tierOrder: Record<AttentionTier, number> = {
-    act_now: 0,
-    decide: 1,
-    review_drafts: 2,
-    only_you: 3,
-  };
+  const urgentNeeds = new Set(items.filter((item) => item.urgent).map((item) => item.need));
+  // An agent that has stopped comes first. A conversation merely left open can wait for decisions.
+  const stopped = items.some((item) => item.kind === "thread" && item.question === null);
+  const rank = (need: NeedKind) =>
+    (need === "answer" && !stopped ? NEED_ORDER.approve + 0.5 : NEED_ORDER[need]) -
+    (urgentNeeds.has(need) ? 10 : 0);
+  const holdsBack = (item: AttentionItem<TSpace>) =>
+    item.kind === "decision" ? item.holdsBack : 0;
 
   items.sort((a, b) => {
-    const tDiff = tierOrder[a.tier] - tierOrder[b.tier];
-    if (tDiff !== 0) return tDiff;
-    // Live stopped threads first within Act now
-    const aThread = a.kind === "thread" ? 0 : 1;
-    const bThread = b.kind === "thread" ? 0 : 1;
-    if (aThread !== bThread) return aThread - bThread;
-    // Real deadlines next (earliest first)
+    const byNeed = rank(a.need) - rank(b.need);
+    if (byNeed !== 0) return byNeed;
     const aDl = a.deadlineMs ?? Number.MAX_SAFE_INTEGER;
     const bDl = b.deadlineMs ?? Number.MAX_SAFE_INTEGER;
     if (aDl !== bDl) return aDl - bDl;
@@ -1094,6 +1134,8 @@ export function buildAttentionQueue<
       const bPri = b.priority ?? Number.MAX_SAFE_INTEGER;
       if (aPri !== bPri) return aPri - bPri;
     }
+    const byHeld = holdsBack(b) - holdsBack(a);
+    if (byHeld !== 0) return byHeld;
     // Oldest waiting first, then stable key
     if (a.readyMs !== b.readyMs) return a.readyMs - b.readyMs;
     return a.key.localeCompare(b.key);
@@ -1104,5 +1146,5 @@ export function buildAttentionQueue<
     countsByGroup.set(item.groupKey, (countsByGroup.get(item.groupKey) ?? 0) + 1);
   }
 
-  return { items, prepared, parked, countsByGroup };
+  return { items, prepared, parked, broken, countsByGroup };
 }

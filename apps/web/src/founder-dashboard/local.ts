@@ -1,23 +1,13 @@
 import * as Schema from "effect/Schema";
 import { readLocalStorageValue, writeLocalStorageValue } from "~/hooks/useLocalStorage";
+import { newMessageId } from "~/lib/utils";
 
 const SNOOZE_KEY = "founder.snooze.v2";
 const SENT_KEY = "founder.sent.v2";
-const REPLY_THREAD_PREFIX = "founder.replyThread.v2:";
 const ACTOR_PREFIX = "founder.actor.v2:";
 const SENT_EXPIRY_MS = 24 * 3_600_000;
 
 const NumberMap = Schema.Record(Schema.String, Schema.Finite);
-
-const ReplyThreadSchema = Schema.NullOr(
-  Schema.Struct({
-    environmentId: Schema.String,
-    projectId: Schema.String,
-    threadId: Schema.String,
-  }),
-);
-
-export type SavedReplyThread = Exclude<typeof ReplyThreadSchema.Type, null>;
 
 export function cardVersionKey(groupKey: string, id: string, version: number): string {
   return JSON.stringify([groupKey, id, version]);
@@ -72,18 +62,48 @@ export function clearDecisionSent(groupKey: string, id: string, version: number)
   return next;
 }
 
-export function readSavedReplyThread(groupKey: string): SavedReplyThread | null {
-  return readLocalStorageValue(REPLY_THREAD_PREFIX + groupKey, null, ReplyThreadSchema);
-}
-
-export function saveReplyThread(groupKey: string, target: SavedReplyThread | null) {
-  writeLocalStorageValue(REPLY_THREAD_PREFIX + groupKey, target, null, ReplyThreadSchema);
-}
-
 export function readSavedActor(groupKey: string): string {
   return readLocalStorageValue(ACTOR_PREFIX + groupKey, "", Schema.String);
 }
 
 export function saveActor(groupKey: string, actor: string) {
   writeLocalStorageValue(ACTOR_PREFIX + groupKey, actor, "", Schema.String);
+}
+
+const VISIT_KEY = "founder.lastVisit.v1";
+const SAID_KEY = "founder.said.v1";
+const SAID_LIMIT = 100;
+
+const SaidSchema = Schema.Array(
+  Schema.Struct({
+    id: Schema.String,
+    groupKey: Schema.String,
+    at: Schema.Finite,
+    about: Schema.String,
+    text: Schema.String,
+    environmentId: Schema.String,
+    threadId: Schema.String,
+    decisionId: Schema.optional(Schema.String),
+  }),
+);
+
+/** Something he sent from the board, kept on this device so Past can show what came of it. */
+export type SaidEntry = (typeof SaidSchema.Type)[number];
+
+export function readSaid(): readonly SaidEntry[] {
+  return readLocalStorageValue(SAID_KEY, [], SaidSchema);
+}
+
+export function recordSaid(entry: Omit<SaidEntry, "id" | "at">) {
+  const said = { ...entry, id: newMessageId(), at: Date.now() };
+  const next = [said, ...readSaid()].slice(0, SAID_LIMIT);
+  writeLocalStorageValue(SAID_KEY, next, [], SaidSchema);
+}
+
+export function readLastVisit(): number {
+  return readLocalStorageValue(VISIT_KEY, 0, Schema.Finite);
+}
+
+export function writeLastVisit(at = Date.now()) {
+  writeLocalStorageValue(VISIT_KEY, at, 0, Schema.Finite);
 }

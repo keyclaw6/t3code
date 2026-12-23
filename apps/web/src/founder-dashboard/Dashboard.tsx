@@ -3,10 +3,9 @@ import type { EnvironmentId, ScheduledTask } from "@t3tools/contracts";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import * as Schema from "effect/Schema";
 import { T, useGT } from "gt-react";
-import { ArrowLeftIcon, HelpCircleIcon, RefreshCwIcon, WifiOffIcon } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { ArrowLeftIcon, MoreHorizontalIcon, WifiOffIcon } from "lucide-react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { WorkspacePageHeader } from "~/components/WorkspacePageHeader";
-import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import {
   Dialog,
@@ -15,6 +14,7 @@ import {
   DialogPopup,
   DialogTitle,
 } from "~/components/ui/dialog";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "~/components/ui/menu";
 import { SidebarInset } from "~/components/ui/sidebar";
 import { isElectron } from "~/env";
 import { useLocalStorage } from "~/hooks/useLocalStorage";
@@ -23,23 +23,35 @@ import type { SidebarProjectGroupMember } from "~/sidebarProjectGrouping";
 import { useQuietThreadShells } from "~/state/entities";
 import { useEnvironmentIdentities } from "~/state/environments";
 import { liveShellEnvironmentIdsAtom } from "~/state/shell";
-import { Authority } from "./Authority";
-import { isActiveCoreCompany, type CheckoutVcsFacts, type CompanyCoreProbe } from "./decisions";
-import { History } from "./History";
+import { buildPast, EMPTY_ANSWER, type AnswerDraft } from "./board";
+import { Company } from "./Company";
+import {
+  isActiveCoreCompany,
+  isOpenDecision,
+  parseRecordedLeadThread,
+  type CheckoutVcsFacts,
+  type CompanyCoreProbe,
+} from "./decisions";
+import { FeedbackProvider } from "./Feedback";
 import {
   clearDecisionSent,
   clearSnooze,
   markDecisionSent,
+  readLastVisit,
+  readSaid,
   readSentReceipts,
   readSnoozes,
   setSnooze,
+  writeLastVisit,
 } from "./local";
-import { Now } from "./Now";
-import { Plan } from "./Plan";
+import { answerKey, isTypingTarget, NeedsYou } from "./NeedsYou";
+import { Overview } from "./Overview";
+import { Past } from "./Past";
 import {
   belongsTo,
   buildAttentionQueue,
   COMPANY,
+  findOpenTurns,
   INITIAL_OPERATION_LIMIT,
   mergeCompanyPlans,
   mergeDecisions,
@@ -48,8 +60,7 @@ import {
   selectThreads,
   waiting,
 } from "./scope";
-import { muted, type Thread } from "./shared";
-import { Teams } from "./Teams";
+import { OpenTurnReader, type Thread } from "./shared";
 import {
   EnvironmentTasksObserver,
   WorkspaceCoreProbe,
@@ -70,7 +81,14 @@ export interface Workspace {
   vcs: CheckoutVcsFacts | null | undefined;
 }
 
-type FounderTab = "now" | "plan" | "teams" | "catalog" | "authority";
+type View = "overview" | "needs" | "past" | "company";
+
+const VIEW_KEYS: Readonly<Record<string, View>> = {
+  o: "overview",
+  n: "needs",
+  p: "past",
+  c: "company",
+};
 
 function displayCompanyName(raw: string): string {
   return /^zynexbot$/i.test(raw) ? "ZynexGroup" : raw;
@@ -84,7 +102,13 @@ export default function Dashboard() {
     (group) => !group.isScratch && !group.archived,
   );
   const [focus, setFocus] = useLocalStorage(COMPANY, "", Schema.String);
-  const [tab, setTab] = useState<FounderTab>("now");
+  const [view, setView] = useState<View>("overview");
+  const [selected, setSelected] = useState<string | null>(null);
+  const [pastSearch, setPastSearch] = useState("");
+  // Answers he is writing, kept while he looks elsewhere. Gone once sent or when the app closes.
+  const [answers, setAnswers] = useState<Readonly<Record<string, AnswerDraft>>>({});
+  // What each open conversation ended on, by the run that ended it. Unknown until read.
+  const [questions, setQuestions] = useState<Readonly<Record<string, string | null>>>({});
   const [limit, setLimit] = useState(INITIAL_OPERATION_LIMIT);
   const [refresh, setRefresh] = useState(0);
   const [probes, setProbes] = useState<Record<string, CompanyCoreProbe>>({});
@@ -95,9 +119,13 @@ export default function Dashboard() {
   const [sentReceipts, setSentReceipts] = useState<Record<string, number>>(() =>
     readSentReceipts(),
   );
+  const [said, setSaid] = useState(() => readSaid());
+  const [lastVisit] = useState(() => readLastVisit());
   const [now, setNow] = useState(() => Date.now());
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
-  const gChordRef = useRef<number>(0);
+  const chordRef = useRef(0);
+  const dockRef = useRef<HTMLTextAreaElement | null>(null);
+  const pageRef = useRef<HTMLDivElement | null>(null);
 
   const handleRefresh = () => {
     setRefresh((r) => r + 1);
@@ -107,53 +135,50 @@ export default function Dashboard() {
     setSentReceipts(readSentReceipts(ts));
   };
 
-  // Safe G+N / G+P / G+T / G+C / G+H / G+A tab navigation + ? shortcuts help (disabled while typing)
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window keyboard chord listener for switching founder dashboard tabs
+  function show(next: View, item: string | null = null, search = "") {
+    setView(next);
+    setSelected(item);
+    setPastSearch(search);
+    pageRef.current?.scrollTo({ top: 0 });
+  }
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- remember when he last looked, and keep waiting times current
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (
-        e.target instanceof HTMLElement &&
-        (e.target.tagName === "INPUT" ||
-          e.target.tagName === "TEXTAREA" ||
-          e.target.tagName === "SELECT" ||
-          e.target.isContentEditable)
-      ) {
-        return;
-      }
-      if (e.key === "?") {
-        e.preventDefault();
-        setShortcutsOpen((v) => !v);
-        return;
-      }
-      const key = e.key.toLowerCase();
-      const ts = Date.now();
-      if (key === "g") {
-        gChordRef.current = ts;
-        return;
-      }
-      if (ts - gChordRef.current < 800) {
-        if (key === "n") {
-          e.preventDefault();
-          setTab("now");
-        } else if (key === "p") {
-          e.preventDefault();
-          setTab("plan");
-        } else if (key === "t") {
-          e.preventDefault();
-          setTab("teams");
-        } else if (key === "c" || key === "h") {
-          e.preventDefault();
-          setTab("catalog");
-        } else if (key === "a") {
-          e.preventDefault();
-          setTab("authority");
-        }
-        gChordRef.current = 0;
-      }
+    const clock = setInterval(() => setNow(Date.now()), 60_000);
+    const leave = () => writeLastVisit();
+    window.addEventListener("pagehide", leave);
+    return () => {
+      clearInterval(clock);
+      window.removeEventListener("pagehide", leave);
+      leave();
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
+    if (event.metaKey || event.ctrlKey || event.altKey || isTypingTarget(event.target)) return;
+    const key = event.key.toLowerCase();
+    const inChord = Date.now() - chordRef.current < 800;
+    chordRef.current = key === "g" ? Date.now() : 0;
+    const target = VIEW_KEYS[key];
+    if (inChord && target) {
+      event.preventDefault();
+      show(target);
+    } else if (key === "?") {
+      event.preventDefault();
+      setShortcutsOpen((open) => !open);
+    } else if (key === "c" && dockRef.current) {
+      event.preventDefault();
+      dockRef.current.focus();
+    } else if (key === "r") {
+      event.preventDefault();
+      handleRefresh();
+    }
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window keyboard shortcuts
+  useEffect(() => {
+    const listener = (event: KeyboardEvent) => onKeyDown(event);
+    window.addEventListener("keydown", listener);
+    return () => window.removeEventListener("keydown", listener);
   }, []);
 
   const shells = useQuietThreadShells();
@@ -234,70 +259,121 @@ export default function Dashboard() {
 
   const liveEnvIds: EnvironmentId[] = [...new Set(allSpaces.map((s) => s.project.environmentId))];
 
-  // Compute global switcher counts from the exact same Attention Queue selector
-  const allDecisions = mergeDecisions(allSpaces);
-  const allPending = mergePendingItems(allSpaces);
-  const globalQueue = buildAttentionQueue({
+  const decisionsOf = (spaces: Workspace[]) => mergeDecisions(spaces);
+  const turnKey = (thread: Thread) =>
+    `${thread.environmentId}:${thread.id}:${thread.latestRun?.completedAt ?? ""}`;
+  const turns = findOpenTurns({
     spaces: allSpaces,
-    decisions: allDecisions,
-    pending: allPending,
-    tasksByEnv,
-    offlineEnvs,
-    snoozes,
-    sentReceipts,
+    standing: new Set([
+      ...allSpaces.flatMap(
+        (space) => parseRecordedLeadThread(space.files?.leadAgents)?.threadId ?? [],
+      ),
+      ...Object.values(tasksByEnv).flatMap((list) =>
+        (list ?? []).flatMap((task) => (task.threadId as string | null) ?? []),
+      ),
+      ...decisionsOf(allSpaces).flatMap((entry) =>
+        isOpenDecision(entry.decision.state) && entry.thread ? (entry.thread.id as string) : [],
+      ),
+    ]),
     now,
-    singleCompany: false,
+  });
+  const openTurns = turns.flatMap(({ space, thread }) => {
+    const question = questions[turnKey(thread)];
+    return question === undefined ? [] : [{ space, thread, question }];
   });
 
-  // Scoped selection for active view
-  const singleCompany = Boolean(effectiveFocus);
-  const spaces = effectiveFocus
-    ? allSpaces.filter((s) => s.groupKey === effectiveFocus)
-    : allSpaces;
-  const mergedDecisions = effectiveFocus ? mergeDecisions(spaces) : allDecisions;
-  const pendingItems = effectiveFocus ? mergePendingItems(spaces) : allPending;
-  const outboundEntries = mergeOutboundRows(spaces);
-  const companyPlans = mergeCompanyPlans(spaces);
+  // One queue feeds every count, so the switcher, the tab and the pages always agree.
+  const queueFor = (spaces: Workspace[], singleCompany: boolean) =>
+    buildAttentionQueue({
+      spaces,
+      decisions: decisionsOf(spaces),
+      pending: mergePendingItems(spaces),
+      tasksByEnv,
+      offlineEnvs,
+      openTurns: openTurns.filter((turn) => spaces.includes(turn.space)),
+      snoozes,
+      sentReceipts,
+      now,
+      singleCompany,
+    });
+  const globalQueue = queueFor(allSpaces, false);
+  const focused = Boolean(effectiveFocus);
+  const spaces = focused ? allSpaces.filter((s) => s.groupKey === effectiveFocus) : allSpaces;
+  const queue = focused ? queueFor(spaces, true) : globalQueue;
+  const plans = mergeCompanyPlans(spaces);
+  const decisions = decisionsOf(spaces);
+  const past = buildPast<Workspace>({
+    spaces,
+    decisions,
+    outbound: mergeOutboundRows(spaces).map(({ space, row, thread }) => ({
+      space,
+      row,
+      thread: thread as Thread | undefined,
+    })),
+    said,
+  });
+  const tasks = Object.values(tasksByEnv).flatMap((list) => list ?? []);
+  // Company is about one company, so it only exists once one is picked.
+  const current: View = view === "company" && !focused ? "overview" : view;
 
-  const scopedQueue = effectiveFocus
-    ? buildAttentionQueue({
-        spaces,
-        decisions: mergedDecisions,
-        pending: pendingItems,
-        tasksByEnv,
-        offlineEnvs,
-        snoozes,
-        sentReceipts,
-        now,
-        singleCompany: true,
-      })
-    : globalQueue;
-
-  // 5 clean text-only tabs (badge ONLY on Now!)
-  const tabs: readonly {
-    readonly id: FounderTab;
-    readonly label: string;
-    readonly count?: number;
-  }[] = [
-    { id: "now", label: gt`Now`, count: scopedQueue.items.length },
-    { id: "plan", label: gt`Plan` },
-    { id: "teams", label: gt`Teams` },
-    { id: "catalog", label: gt`Catalog` },
-    { id: "authority", label: gt`Authority` },
+  const views: readonly (readonly [View, string])[] = [
+    ["overview", gt`Overview`],
+    ["needs", gt`Needs you`],
+    ["past", gt`Past`],
+    ...(focused ? ([["company", gt`Company`]] as const) : []),
   ];
 
-  const isLoadingInitial =
+  const loading =
     !focusedGroupIsOffline &&
     ((probesPending && activeCompanyGroups.length === 0) ||
       (spaces.length > 0 && spaces.every((s) => s.files === undefined)));
 
+  const companyButton = (key: string, name: string, count: number, offline = false) => (
+    <Button
+      key={key || "all"}
+      size="sm"
+      variant={effectiveFocus === key ? "secondary" : "ghost-muted"}
+      aria-pressed={effectiveFocus === key}
+      onClick={() => {
+        setFocus(key);
+        setSelected(null);
+        pageRef.current?.scrollTo({ top: 0 });
+      }}
+    >
+      {offline && <WifiOffIcon className="size-3.5 text-warning" />}
+      {name}
+      {count > 0 && <span className="text-xs tabular-nums text-muted-foreground">{count}</span>}
+    </Button>
+  );
+
+  const viewNav = (className: string) => (
+    <nav className={`flex gap-1 ${className}`} aria-label={gt`Board`}>
+      {views.map(([id, label]) => (
+        <Button
+          key={id}
+          size="sm"
+          variant={current === id ? "secondary" : "ghost-muted"}
+          aria-current={current === id ? "page" : undefined}
+          onClick={() => show(id)}
+        >
+          {label}
+          {id === "needs" && queue.items.length > 0 && (
+            <span className="min-w-4.5 rounded-sm bg-primary px-1 text-center text-xs leading-4.5 tabular-nums text-primary-foreground">
+              {queue.items.length}
+            </span>
+          )}
+        </Button>
+      ))}
+    </nav>
+  );
+
   return (
-    <SidebarInset className="h-dvh min-h-0 overflow-hidden">
+    <SidebarInset className="@container/board h-dvh min-h-0 overflow-hidden">
       <WorkspacePageHeader electron={isElectron}>
-        <div className="flex items-center gap-2 [-webkit-app-region:no-drag]">
+        <div className="flex min-w-0 flex-1 items-center gap-1 [-webkit-app-region:no-drag]">
           <Button
             size="icon-sm"
-            variant="ghost"
+            variant="ghost-muted"
             aria-label={gt`Back`}
             onClick={() => {
               if (router.history.canGoBack()) router.history.back();
@@ -306,212 +382,215 @@ export default function Dashboard() {
           >
             <ArrowLeftIcon />
           </Button>
-          <h1 className="text-sm font-semibold">
-            <T>Founder Dashboard</T>
-          </h1>
+          <div
+            className="flex min-w-0 items-center gap-1 overflow-x-auto [scrollbar-width:none]"
+            role="group"
+            aria-label={gt`Company`}
+          >
+            {activeCompanyGroups.length !== 1 && companyButton("", gt`All companies`, 0)}
+            {activeCompanyGroups.map((group) =>
+              companyButton(
+                group.projectKey,
+                allSpaces.find((s) => s.groupKey === group.projectKey)?.groupName ??
+                  displayCompanyName(group.displayName),
+                globalQueue.countsByGroup.get(group.projectKey) ?? 0,
+              ),
+            )}
+            {focusedGroupIsOffline &&
+              focusedGroup &&
+              companyButton(
+                focusedGroup.projectKey,
+                displayCompanyName(focusedGroup.displayName),
+                0,
+                true,
+              )}
+          </div>
         </div>
-        <div className="flex items-center gap-1 [-webkit-app-region:no-drag]">
-          <Button
-            size="icon-sm"
-            variant="ghost-muted"
-            aria-label={gt`Keyboard shortcuts`}
-            onClick={() => setShortcutsOpen(true)}
-          >
-            <HelpCircleIcon className="size-4" />
-          </Button>
-          <Button
-            size="icon-sm"
-            variant="ghost-muted"
-            aria-label={gt`Refresh`}
-            onClick={handleRefresh}
-          >
-            <RefreshCwIcon className="size-4" />
-          </Button>
+        <div className="flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]">
+          {viewNav("@max-4xl/board:hidden")}
+          <Menu>
+            <MenuTrigger
+              render={
+                <Button size="icon-sm" variant="ghost-muted" aria-label={gt`Board options`} />
+              }
+            >
+              <MoreHorizontalIcon className="size-4" />
+            </MenuTrigger>
+            <MenuPopup align="end">
+              <MenuItem onClick={handleRefresh}>
+                <T>Read everything again now</T>
+              </MenuItem>
+              <MenuItem onClick={() => setShortcutsOpen(true)}>
+                <T>Keyboard shortcuts</T>
+              </MenuItem>
+            </MenuPopup>
+          </Menu>
         </div>
       </WorkspacePageHeader>
 
-      <div className="@container scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto max-w-6xl space-y-5 px-4 pt-4 pb-14 text-sm @2xl:px-8">
-          {/* Lightweight core-company discovery probes */}
-          {probeTargets.map(({ key, project }) => (
-            <WorkspaceCoreProbe
-              key={`probe:${key}:${refresh}`}
-              project={project}
-              report={(probe) => setProbes((old) => ({ ...old, [key]: probe }))}
-            />
-          ))}
+      {probeTargets.map(({ key, project }) => (
+        <WorkspaceCoreProbe
+          key={`probe:${key}:${refresh}`}
+          project={project}
+          report={(probe) => setProbes((old) => ({ ...old, [key]: probe }))}
+        />
+      ))}
+      {allSpaces.map(({ key, project }) => (
+        <WorkspaceReader
+          key={JSON.stringify([key, refresh])}
+          initial={sources[key]?.operations}
+          project={project}
+          limit={limit}
+          report={(files) => setSources((old) => ({ ...old, [key]: files }))}
+        />
+      ))}
+      {allSpaces.map(({ key, project }) => (
+        <WorkspaceVcsObserver
+          key={`vcs:${key}`}
+          project={project}
+          report={(vcs) => setVcsByKey((old) => ({ ...old, [key]: vcs }))}
+        />
+      ))}
+      {liveEnvIds.map((environmentId) => (
+        <EnvironmentTasksObserver
+          key={`tasks:${environmentId}`}
+          environmentId={environmentId}
+          report={(list) => setTasksByEnv((old) => ({ ...old, [environmentId]: list }))}
+        />
+      ))}
 
-          {/* Full workspace readers & live observers for all active core companies */}
-          {allSpaces.map(({ key, project }) => (
-            <WorkspaceReader
-              key={JSON.stringify([key, refresh])}
-              initial={sources[key]?.operations}
-              project={project}
-              limit={limit}
-              report={(files) => setSources((old) => ({ ...old, [key]: files }))}
-            />
-          ))}
-          {allSpaces.map(({ key, project }) => (
-            <WorkspaceVcsObserver
-              key={`vcs:${key}`}
-              project={project}
-              report={(vcs) => setVcsByKey((old) => ({ ...old, [key]: vcs }))}
-            />
-          ))}
-          {liveEnvIds.map((environmentId) => (
-            <EnvironmentTasksObserver
-              key={`tasks:${environmentId}`}
-              environmentId={environmentId}
-              report={(tasks) => setTasksByEnv((old) => ({ ...old, [environmentId]: tasks }))}
-            />
-          ))}
+      {turns.map(({ thread }) => (
+        <OpenTurnReader
+          key={turnKey(thread)}
+          thread={thread}
+          report={(question) => setQuestions((old) => ({ ...old, [turnKey(thread)]: question }))}
+        />
+      ))}
 
-          {/* Company switcher + 5 text-only tabs */}
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/70 pb-3">
-            <div className="flex min-w-0 flex-wrap items-center gap-1">
-              <Button
-                size="sm"
-                variant={!effectiveFocus ? "outline" : "ghost-muted"}
-                aria-pressed={!effectiveFocus}
-                onClick={() => setFocus("")}
-              >
-                <T>All</T>
-              </Button>
-              {activeCompanyGroups.map((group) => {
-                const space = allSpaces.find((s) => s.groupKey === group.projectKey);
-                const name = space?.groupName ?? displayCompanyName(group.displayName);
-                const count = globalQueue.countsByGroup.get(group.projectKey) ?? 0;
-                return (
-                  <Button
-                    key={group.projectKey}
-                    size="sm"
-                    variant={effectiveFocus === group.projectKey ? "outline" : "ghost-muted"}
-                    aria-pressed={effectiveFocus === group.projectKey}
-                    onClick={() => setFocus(group.projectKey)}
-                  >
-                    <span>{name}</span>
-                    {count > 0 && (
-                      <span className="ml-1 text-2xs tabular-nums text-muted-foreground">
-                        {count}
-                      </span>
-                    )}
-                  </Button>
-                );
-              })}
-              {focusedGroupIsOffline && focusedGroup && (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  aria-pressed
-                  onClick={() => setFocus(focusedGroup.projectKey)}
-                >
-                  <WifiOffIcon className="size-3.5 text-warning" />
-                  <span>{displayCompanyName(focusedGroup.displayName)}</span>
-                </Button>
-              )}
-            </div>
-
-            <nav className="flex flex-wrap gap-1" aria-label={gt`Dashboard sections`}>
-              {tabs.map(({ id, label, count }) => (
-                <Button
-                  key={id}
-                  size="sm"
-                  variant={tab === id ? "outline" : "ghost-muted"}
-                  aria-current={tab === id ? "page" : undefined}
-                  onClick={() => setTab(id)}
-                >
-                  <span>{label}</span>
-                  {count !== undefined && count > 0 && <Badge>{count}</Badge>}
-                </Button>
-              ))}
-            </nav>
-          </div>
-
-          {focusedGroupIsOffline && focusedGroup ? (
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-warning/40 bg-warning-surface p-5">
-              <div className="space-y-1">
-                <p className="font-semibold text-foreground">
-                  {displayCompanyName(focusedGroup.displayName)} <T>is currently offline</T>
-                </p>
-                <p className={muted}>
+      <FeedbackProvider
+        companies={plans}
+        focusedCompany={effectiveFocus}
+        docked={current !== "needs" && !loading && !focusedGroupIsOffline}
+        inputRef={dockRef}
+        onSaid={() => setSaid(readSaid())}
+      >
+        <div
+          ref={pageRef}
+          className="@container scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto"
+        >
+          <div className="mx-auto max-w-6xl px-4 pt-5 pb-12 text-sm @2xl:px-8">
+            {viewNav("mb-5 @4xl/board:hidden")}
+            {focusedGroupIsOffline && focusedGroup ? (
+              <div className="max-w-prose space-y-3">
+                <h1 className="text-2xl font-semibold tracking-tight">
+                  {gt`${{ company: displayCompanyName(focusedGroup.displayName) }} cannot be reached`}
+                </h1>
+                <p className="text-muted-foreground">
                   <T>
-                    Its host is disconnected, so live decisions and threads cannot be read right
-                    now. Reconnect the host or switch to another company above.
+                    The machine it runs on is not connected, so nothing here would be current. It
+                    comes back by itself when the machine does.
                   </T>
                 </p>
+                <Button variant="outline" onClick={() => setFocus("")}>
+                  <T>See the other companies</T>
+                </Button>
               </div>
-              <Button size="sm" variant="outline" onClick={() => setFocus("")}>
-                <T>View all connected companies</T>
-              </Button>
-            </div>
-          ) : isLoadingInitial ? (
-            <p className={muted}>
-              <T>Loading companies…</T>
-            </p>
-          ) : activeCompanyGroups.length === 0 ? (
-            <p className={muted}>
-              <T>No active companies connected right now.</T>
-            </p>
-          ) : tab === "now" ? (
-            <Now
-              spaces={spaces}
-              companyPlans={companyPlans}
-              queue={scopedQueue}
-              singleCompany={singleCompany}
-              tasksByEnv={tasksByEnv}
-              offlineEnvs={offlineEnvs}
-              now={now}
-              onSnooze={(groupKey, id, version) =>
-                setSnoozes(setSnooze(groupKey, id, version, Date.now() + 24 * 3_600_000))
-              }
-              onUnsnooze={(groupKey, id, version) => setSnoozes(clearSnooze(groupKey, id, version))}
-              onMarkSent={(groupKey, id, version) =>
-                setSentReceipts(markDecisionSent(groupKey, id, version))
-              }
-              onClearSent={(groupKey, id, version) =>
-                setSentReceipts(clearDecisionSent(groupKey, id, version))
-              }
-              onRefresh={handleRefresh}
-            />
-          ) : tab === "plan" ? (
-            <div className="space-y-8">
-              {companyPlans.map((plan) => (
-                <Plan
-                  key={plan.groupKey}
-                  plan={plan}
-                  waitingCount={globalQueue.countsByGroup.get(plan.groupKey) ?? 0}
-                  compactDefault={!singleCompany && companyPlans.length > 1}
-                  onJumpToNow={(groupKey) => {
-                    setFocus(groupKey);
-                    setTab("now");
-                  }}
+            ) : loading ? (
+              <p className="text-muted-foreground" role="status">
+                <T>Reading your companies…</T>
+              </p>
+            ) : activeCompanyGroups.length === 0 ? (
+              <p className="text-muted-foreground">
+                <T>No company is connected right now.</T>
+              </p>
+            ) : current === "overview" ? (
+              <Overview
+                plans={plans}
+                spaces={spaces}
+                items={queue.items}
+                past={past}
+                tasks={tasks}
+                focused={focused}
+                now={now}
+                lastVisit={lastVisit}
+                onOpenItem={(key) => show("needs", key)}
+                onOpenCompany={(groupKey) => {
+                  setFocus(groupKey);
+                  show("overview");
+                }}
+                onPast={() => show("past")}
+              />
+            ) : current === "needs" ? (
+              <NeedsYou
+                plans={plans}
+                queue={queue}
+                selected={selected}
+                onSelect={setSelected}
+                onShown={() => pageRef.current?.scrollTo({ top: 0 })}
+                showCompany={!focused}
+                tasksByEnv={tasksByEnv}
+                offlineEnvs={offlineEnvs}
+                now={now}
+                idle={openTurns.filter(
+                  (turn) => turn.question === null && spaces.includes(turn.space),
+                )}
+                answers={answers}
+                onAnswer={(key, change) =>
+                  setAnswers((old) => ({
+                    ...old,
+                    [key]: { ...(old[key] ?? EMPTY_ANSWER), ...change },
+                  }))
+                }
+                onSnooze={({ groupKey, decision }) =>
+                  setSnoozes(
+                    setSnooze(groupKey, decision.id, decision.version, Date.now() + 24 * 3_600_000),
+                  )
+                }
+                onAnswered={(entry, from, next) => {
+                  const { groupKey, decision } = entry;
+                  setSentReceipts(markDecisionSent(groupKey, decision.id, decision.version));
+                  setSaid(readSaid());
+                  setNow(Date.now());
+                  const answered = queue.items.find((item) => item.key === from);
+                  if (answered) {
+                    setAnswers((old) => ({ ...old, [answerKey(answered)]: EMPTY_ANSWER }));
+                  }
+                  // On to the next of the same kind, unless he has already gone somewhere else.
+                  setSelected((at) => ((at ?? queue.items[0]?.key) === from ? next : at));
+                }}
+                onBringBack={({ groupKey, decision }, reason) =>
+                  reason === "sent"
+                    ? setSentReceipts(clearDecisionSent(groupKey, decision.id, decision.version))
+                    : setSnoozes(clearSnooze(groupKey, decision.id, decision.version))
+                }
+              />
+            ) : current === "past" ? (
+              <Past
+                days={past}
+                plans={plans}
+                decisions={decisions}
+                spaces={spaces}
+                showCompany={!focused}
+                now={now}
+                initialSearch={pastSearch}
+                onMore={() => setLimit((n) => n + 48)}
+              />
+            ) : (
+              plans[0] && (
+                <Company
+                  key={plans[0].groupKey}
+                  plan={plans[0]}
+                  spaces={spaces}
+                  tasks={tasks}
+                  now={now}
+                  onPast={(search) => show("past", null, search)}
                 />
-              ))}
-            </div>
-          ) : tab === "teams" ? (
-            <Teams
-              spaces={spaces}
-              companyPlans={companyPlans}
-              tasksByEnv={tasksByEnv}
-              singleCompany={singleCompany}
-              now={now}
-            />
-          ) : tab === "catalog" ? (
-            <History
-              spaces={spaces}
-              companyPlans={companyPlans}
-              decisions={mergedDecisions}
-              outboundEntries={outboundEntries}
-              singleCompany={singleCompany}
-              more={() => setLimit(limit + 48)}
-            />
-          ) : (
-            <Authority companyPlans={companyPlans} />
-          )}
+              )
+            )}
+          </div>
         </div>
-      </div>
+      </FeedbackProvider>
 
-      {/* Keyboard shortcuts help dialog (press ?) */}
       <Dialog open={shortcutsOpen} onOpenChange={setShortcutsOpen}>
         <DialogPopup>
           <DialogHeader>
@@ -520,37 +599,22 @@ export default function Dashboard() {
             </DialogTitle>
           </DialogHeader>
           <DialogPanel>
-            <dl className="space-y-2 text-xs">
-              <div className="flex justify-between gap-4">
-                <dt className="text-muted-foreground">
-                  <T>Next / previous item in Now</T>
-                </dt>
-                <dd className="font-mono font-medium">J / K</dd>
-              </div>
-              <div className="flex justify-between gap-4">
-                <dt className="text-muted-foreground">
-                  <T>Toggle Why & tradeoffs / Background</T>
-                </dt>
-                <dd className="font-mono font-medium">1 / 2</dd>
-              </div>
-              <div className="flex justify-between gap-4">
-                <dt className="text-muted-foreground">
-                  <T>Switch tabs (Now · Plan · Teams · Catalog · Authority)</T>
-                </dt>
-                <dd className="font-mono font-medium">G N · P · T · C · A</dd>
-              </div>
-              <div className="flex justify-between gap-4">
-                <dt className="text-muted-foreground">
-                  <T>Refresh workspace files</T>
-                </dt>
-                <dd className="font-mono font-medium">R</dd>
-              </div>
-              <div className="flex justify-between gap-4">
-                <dt className="text-muted-foreground">
-                  <T>Toggle this help</T>
-                </dt>
-                <dd className="font-mono font-medium">?</dd>
-              </div>
+            <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm">
+              {(
+                [
+                  ["C", gt`Comment on the company`],
+                  ["J  K", gt`Next and previous question`],
+                  ["B", gt`Background of the open question`],
+                  ["⌘ Enter", gt`Send what you wrote`],
+                  ["G then O N P C", gt`Overview, Needs you, Past, Company`],
+                  ["R", gt`Read everything again now`],
+                ] as const
+              ).map(([keys, what]) => (
+                <div key={keys} className="contents">
+                  <dt className="font-mono text-xs leading-5">{keys}</dt>
+                  <dd className="text-muted-foreground">{what}</dd>
+                </div>
+              ))}
             </dl>
           </DialogPanel>
         </DialogPopup>
