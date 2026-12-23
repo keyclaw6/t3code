@@ -1601,6 +1601,8 @@ Ready?`,
     expect(hist.warnings).toEqual([]);
     expect(hist.reviews).toHaveLength(1);
     expect(hist.reviews[0]?.item).toBe("old-item");
+    // The parts carry their own text, and what stands before them is still shown.
+    expect(hist.intro).toBe("Ready?");
 
     const nineImgs = parseDecisionFile(
       "decisions/2026-12-22-nine.md",

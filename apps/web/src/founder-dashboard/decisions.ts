@@ -99,6 +99,8 @@ export interface ParsedDecision {
   readonly decidedBy: string | null;
   readonly decidedAt: string | null;
   readonly asks: readonly DecisionAsk[];
+  /** What a question with several parts says before them. The parts carry their own text. */
+  readonly intro?: string | undefined;
   readonly images: readonly string[];
   readonly copies: readonly CopyRef[];
   readonly why: string;
@@ -940,6 +942,7 @@ function parseV2Decision(
     decidedBy: null,
     decidedAt: null,
     asks,
+    intro: meta.items?.length ? layer0.trim() : undefined,
     images: allImages,
     copies: allCopies,
     why,

@@ -323,10 +323,12 @@ export function DecisionCard({
     !perAsk && copies.length === 1 && copies[0]!.found?.text && artifact?.type !== "web"
       ? editableText(artifact, copies[0]!.found.text)
       : "";
-  const summary = decision.asks
-    .map((ask) => ask.text.trim())
-    .filter((text) => text && text !== decision.title.trim())
-    .join("\n\n");
+  const summary =
+    decision.intro ||
+    decision.asks
+      .map((ask) => ask.text.trim())
+      .filter((text) => text && text !== decision.title.trim())
+      .join("\n\n");
   const errand = decision.kind === "errand" ? errandSteps(summary) : null;
 
   // A newer unsent version, missing text or an unreadable commit all mean: do not say yes blindly.
