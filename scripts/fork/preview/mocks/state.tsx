@@ -61,7 +61,7 @@ export const environmentThreadDetails = {
   threadAtom: Atom.family(({ threadId }: Any) => {
     const text = fixture.results[threadId];
     return Atom.make({
-      projection: { messages: text ? [{ id: "m", role: "assistant", text }] : [] },
+      projection: { runs: [], messages: text ? [{ id: "m", role: "assistant", text }] : [] },
     });
   }),
 };

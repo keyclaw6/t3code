@@ -5,7 +5,8 @@ import { newMessageId } from "~/lib/utils";
 const SNOOZE_KEY = "founder.snooze.v2";
 const SENT_KEY = "founder.sent.v2";
 const ACTOR_PREFIX = "founder.actor.v2:";
-const SENT_EXPIRY_MS = 24 * 3_600_000;
+/** An answer nobody acted on comes back after a day. */
+export const SENT_EXPIRY_MS = 24 * 3_600_000;
 
 const NumberMap = Schema.Record(Schema.String, Schema.Finite);
 

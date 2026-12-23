@@ -162,6 +162,18 @@ export function useSendToThread() {
   };
 }
 
+/** Runs one send at a time: a double click or a repeated ⌘Enter must never send twice. */
+export function useOneAtATime() {
+  const busy = useRef(false);
+  return (work: () => Promise<void>) => {
+    if (busy.current) return;
+    busy.current = true;
+    void work().finally(() => {
+      busy.current = false;
+    });
+  };
+}
+
 /** A reply to a request that came without a decision file; `context` names it for the agent. */
 export function ThreadReply({
   thread,
@@ -170,6 +182,8 @@ export function ThreadReply({
   choices = [],
   draft,
   onDraft,
+  status,
+  onStatus,
 }: {
   thread: Thread;
   context?: string;
@@ -179,22 +193,23 @@ export function ThreadReply({
   /** Kept by the page, so looking elsewhere does not lose it. */
   draft: string;
   onDraft: (text: string) => void;
+  status: SendStatus;
+  onStatus: (status: SendStatus) => void;
 }) {
   const gt = useGT();
   const canSend = useEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope);
   const send = useSendToThread();
+  const once = useOneAtATime();
   const text = draft;
-  const setText = onDraft;
-  const [status, setStatus] = useState<SendStatus>("idle");
   const disabled = !canSend || status === "sending";
   async function submit() {
     if (disabled || !text.trim()) return;
-    setStatus("sending");
+    onStatus("sending");
     const ok = await send(thread, context ? `${context}\n${text.trim()}` : text.trim(), {
       queue: !context && !direct,
     });
-    if (ok) setText("");
-    setStatus(ok ? "sent" : "failed");
+    if (ok) onDraft("");
+    onStatus(ok ? "sent" : "failed");
   }
   return (
     <div className="space-y-2">
@@ -207,8 +222,7 @@ export function ThreadReply({
               variant={text.trim() === choice ? "default" : "outline"}
               disabled={disabled}
               onClick={() => {
-                setText(choice);
-                setStatus("idle");
+                onDraft(choice);
               }}
             >
               {choice}
@@ -228,8 +242,7 @@ export function ThreadReply({
         }
         value={text}
         onChange={(next) => {
-          setText(next);
-          setStatus("idle");
+          onDraft(next);
         }}
         disabled={disabled}
       />
@@ -238,7 +251,7 @@ export function ThreadReply({
           size="sm"
           variant={text.trim() ? "default" : "outline"}
           disabled={disabled || !text.trim()}
-          onClick={() => void submit()}
+          onClick={() => once(submit)}
         >
           <SendIcon />
           {gt`Send`}
@@ -315,10 +328,12 @@ function useLastMessage(thread: Thread): string | null | undefined {
   const detail = useAtomValue(
     environmentThreadDetails.threadAtom(scopeThreadRef(thread.environmentId, thread.id)),
   );
-  if (!detail) return undefined;
-  const last = detail.projection.messages.findLast(
-    (message) => message.role === "assistant" && message.text.trim(),
-  );
+  // Until the detail holds the run that just ended, its last message is an older one.
+  const { runs, messages } = detail?.projection ?? { runs: [], messages: [] };
+  const latest = thread.latestRun?.runId;
+  const caughtUp = !latest || !runs.length || runs.some((run) => run.id === latest);
+  if (!detail || !caughtUp) return undefined;
+  const last = messages.findLast((message) => message.role === "assistant" && message.text.trim());
   return last?.text.trim() ?? null;
 }
 

@@ -21,6 +21,7 @@ import {
   muted,
   SendState,
   SpeechTextarea,
+  useOneAtATime,
   useSendToThread,
   type SendStatus,
   type Thread,
@@ -106,7 +107,7 @@ export function Commentable({
   return (
     <div ref={ref} className={className} data-commentable>
       {children}
-      {bubble && (
+      {bubble && !disabled && (
         <div className="fixed z-50 -translate-x-1/2" style={{ left: bubble.x, top: bubble.y }}>
           <Button
             size="sm"
@@ -282,16 +283,22 @@ export function FeedbackProvider({
 }) {
   const gt = useGT();
   const send = useSendToThread();
+  const once = useOneAtATime();
   const [allNotes, setNotes] = useState<readonly FeedbackNote[]>([]);
   // What he has written stays with the company it was written to when he looks at another.
   const [drafts, setDrafts] = useState<Readonly<Record<string, string>>>({});
   const [target, setTarget] = useState("");
   const [actors, setActors] = useState<Readonly<Record<string, string>>>({});
-  const [status, setStatus] = useState<SendStatus>("idle");
-  const [sentTo, setSentTo] = useState<Thread | undefined>();
+  // How his last message went, for each company he was looking at when he sent it.
+  const [ends, setEnds] = useState<
+    Readonly<Record<string, { readonly status: SendStatus; readonly thread?: Thread | undefined }>>
+  >({});
 
   const only = companies.length === 1 ? companies[0]!.groupKey : "";
   const view = focusedCompany || "all";
+  const { status, thread: sentTo } = ends[view] ?? { status: "idle" as const };
+  const setEnd = (status: SendStatus, thread?: Thread) =>
+    setEnds((old) => ({ ...old, [view]: { status, thread } }));
   const draft = drafts[view] ?? "";
   const setDraft = (text: string) => setDrafts((old) => ({ ...old, [view]: text }));
   const notes = focusedCompany
@@ -320,17 +327,21 @@ export function FeedbackProvider({
     const key = groupKey || focusedCompany || only;
     if (!byKey.has(key)) return;
     setNotes((old) => [...old, { id: newMessageId(), groupKey: key, about, quote, text }]);
-    setStatus("idle");
+    if (status === "sent") setEnd("idle");
   };
 
   async function submit() {
-    if (!written.length || unnamed || status === "sending") return;
-    setStatus("sending");
+    if (!written.length || unnamed) return;
+    setEnd("sending");
     let failed = false;
+    let sentTo: Thread | undefined;
     for (const key of recipients) {
       const company = byKey.get(key);
       const mine = written.filter((note) => note.groupKey === key);
-      if (!company) continue;
+      if (!company) {
+        failed = true;
+        continue;
+      }
       const route = resolveReplyRoute<Thread>({
         origin: null,
         members: company.members,
@@ -355,7 +366,7 @@ export function FeedbackProvider({
         failed = true;
         continue;
       }
-      setSentTo(route.thread);
+      sentTo = route.thread;
       for (const note of mine) {
         recordSaid({
           groupKey: key,
@@ -369,7 +380,7 @@ export function FeedbackProvider({
       setNotes((old) => old.filter((note) => !sentIds.has(note.id)));
       if (sentIds.has("draft")) setDraft("");
     }
-    setStatus(failed ? "failed" : "sent");
+    setEnd(failed ? "failed" : "sent", sentTo);
     onSaid();
   }
 
@@ -377,7 +388,7 @@ export function FeedbackProvider({
     <FeedbackContext value={{ comment }}>
       <Commentable
         className="flex min-h-0 flex-1 flex-col"
-        disabled={!docked}
+        disabled={!docked || status === "sending"}
         onQuote={(quoted) => comment(quoted)}
       >
         {children}
@@ -388,16 +399,19 @@ export function FeedbackProvider({
           className="shrink-0 border-t border-border bg-background"
           onSubmit={(event) => {
             event.preventDefault();
-            void submit();
+            once(submit);
           }}
           onKeyDown={(event) => {
             if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
               event.preventDefault();
-              void submit();
+              once(submit);
             }
           }}
         >
-          <div className="mx-auto max-w-6xl space-y-2.5 px-4 py-2.5 text-sm @2xl:px-8">
+          <fieldset
+            disabled={status === "sending"}
+            className="mx-auto max-w-6xl space-y-2.5 px-4 py-2.5 text-sm @2xl:px-8"
+          >
             {notes.length > 0 && (
               <div className="max-h-[40vh] overflow-y-auto">
                 <QuoteNotes
@@ -465,7 +479,7 @@ export function FeedbackProvider({
                     value={draft}
                     onChange={(next) => {
                       setDraft(next);
-                      setStatus("idle");
+                      if (status === "sent") setEnd("idle");
                     }}
                   />
                 </div>
@@ -486,7 +500,7 @@ export function FeedbackProvider({
             </div>
             {status !== "idle" && !composing && <SendState status={status} thread={sentTo} />}
             {status === "failed" && composing && <SendState status="failed" />}
-          </div>
+          </fieldset>
         </form>
       )}
     </FeedbackContext>

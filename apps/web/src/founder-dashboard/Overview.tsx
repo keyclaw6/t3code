@@ -30,7 +30,15 @@ import {
 } from "./needs";
 import { parseAuthority } from "./records";
 import { selectActiveJobs, type AttentionItem, type CompanyPlanSummary } from "./scope";
-import { clockTime, muted, OpenThread, useDayLabel, useDuration, type Thread } from "./shared";
+import {
+  clockTime,
+  FounderMarkdown,
+  muted,
+  OpenThread,
+  useDayLabel,
+  useDuration,
+  type Thread,
+} from "./shared";
 
 type Plan = CompanyPlanSummary<Workspace>;
 type Item = AttentionItem<Workspace>;
@@ -454,7 +462,8 @@ function CompanyOverview({
   const duration = useDuration();
   const dayLabel = useDayLabel(now);
   const { groupKey } = plan;
-  const jobs = selectActiveJobs(spaces).jobs;
+  const jobs = selectActiveJobs(spaces);
+  const obstacles = facts.horizon.bottlenecks?.trim();
   const steps = upcoming(facts, plan, tasks, now);
   const recent = past
     .flatMap((day) => day.entries)
@@ -487,7 +496,7 @@ function CompanyOverview({
         </Section>
       )}
 
-      {(facts.goals || facts.blockers) && (
+      {(facts.goals || obstacles) && (
         <div className="grid gap-x-10 gap-y-9 @3xl:grid-cols-2">
           {facts.goals && (
             <Section
@@ -498,14 +507,14 @@ function CompanyOverview({
               <Goals facts={facts} />
             </Section>
           )}
-          {facts.blockers && (
+          {obstacles && (
             <Section
               title={gt`What is in the way`}
               about={gt`What is in the way`}
               groupKey={groupKey}
             >
               <ul>
-                {facts.blockers.map((blocker) => (
+                {facts.blockers?.map((blocker) => (
                   <BlockerRow
                     key={blocker.title}
                     blocker={blocker}
@@ -515,6 +524,9 @@ function CompanyOverview({
                   />
                 ))}
               </ul>
+              {!facts.blockers && (
+                <FounderMarkdown text={obstacles} project={plan.primarySpace?.project} />
+              )}
             </Section>
           )}
         </div>
@@ -632,7 +644,7 @@ function CompanyRow({
   const gt = useGT();
   const kinds = useNeedKinds();
   const duration = useDuration();
-  const jobs = selectActiveJobs(spaces).jobs.length;
+  const jobs = selectActiveJobs(spaces).length;
   const last = past
     .flatMap((day) => day.entries)
     .find((entry) => entry.groupKey === plan.groupKey && isAchievement(entry));

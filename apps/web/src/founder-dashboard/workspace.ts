@@ -30,17 +30,14 @@ import {
 } from "./decisions";
 import { parseHappened, type HappenedLine } from "./board";
 import {
-  parseMetrics,
   parseOperation,
   parseOutbound,
   parsePending,
-  type Metric,
   type Outbound,
   type Pending,
 } from "./records";
 import { decisionPage, planOperationReads, type Project } from "./scope";
 
-const METRICS = "board/metrics.json";
 const HAPPENED = "board/happened.md";
 const OUTBOUND = "board/outbound.jsonl";
 const OPERATIONS = "state/operations";
@@ -73,16 +70,13 @@ export interface Files {
   readonly missions: readonly MissionEntry[];
   readonly departments: readonly DepartmentSummary[];
   readonly decisionLog: readonly DecisionLogEntry[];
-  readonly metrics: Metric[] | null | undefined;
   readonly happened: readonly HappenedLine[];
   readonly decisions: readonly ParsedDecision[];
   readonly decisionsTotal: number;
-  readonly decisionsShown: number;
   readonly copySections: Readonly<Record<string, ResolvedCopySection>>;
   readonly pending: Pending[];
   readonly rows: Outbound[];
   readonly errors: string[];
-  readonly outboundMissing: boolean;
   readonly operations: ReadonlySet<string>;
   readonly total: number;
   readonly shown: number;
@@ -100,15 +94,12 @@ interface BaseSnapshot {
   readonly missions: readonly MissionEntry[];
   readonly departments: readonly DepartmentSummary[];
   readonly decisionLog: readonly DecisionLogEntry[];
-  readonly metrics: Metric[] | null | undefined;
   readonly happened: readonly HappenedLine[];
   readonly decisions: readonly ParsedDecision[];
   readonly decisionsTotal: number;
-  readonly decisionsShown: number;
   readonly copySections: Readonly<Record<string, ResolvedCopySection>>;
   readonly pending: Pending[];
   readonly outboundRows: Outbound[];
-  readonly outboundMissing: boolean;
   readonly baseErrors: readonly string[];
   readonly allOperations: readonly string[];
 }
@@ -201,7 +192,6 @@ async function loadBase(project: Project, signal: AbortSignal): Promise<BaseSnap
     vision,
     goToMarket,
     nonGoals,
-    metrics,
     happened,
     outbound,
     rootDecisions,
@@ -213,7 +203,6 @@ async function loadBase(project: Project, signal: AbortSignal): Promise<BaseSnap
     file(VISION, (s) => s),
     file(GO_TO_MARKET, (s) => s),
     file(NON_GOALS, parseNonGoals),
-    file(METRICS, parseMetrics),
     file(HAPPENED, parseHappened),
     file(OUTBOUND, parseOutbound),
     file("DECISIONS.md", (s) => parseDecisionsLog(s, 12)),
@@ -249,23 +238,7 @@ async function loadBase(project: Project, signal: AbortSignal): Promise<BaseSnap
           () => null,
         );
         if (!stateContents) return;
-        const [inboxEntries, queueEntries] = await Promise.all([
-          list(project, `${DEPARTMENTS}/${slug}/inbox`).catch(() => []),
-          list(project, `${DEPARTMENTS}/${slug}/queue`).catch(() => []),
-        ]);
-        const countReal = (entries: readonly { path: string; kind: string }[]) =>
-          entries.filter((e) => {
-            const name = e.path.split("/").pop() ?? "";
-            return !name.startsWith(".") && !/^README/i.test(name);
-          }).length;
-        departments.push(
-          parseDepartmentState(
-            slug,
-            stateContents,
-            countReal(inboxEntries),
-            countReal(queueEntries),
-          ),
-        );
+        departments.push(parseDepartmentState(slug, stateContents));
       }),
     );
   }
@@ -362,15 +335,12 @@ async function loadBase(project: Project, signal: AbortSignal): Promise<BaseSnap
     missions,
     departments,
     decisionLog,
-    metrics,
     happened: happened ?? [],
     decisions,
     decisionsTotal,
-    decisionsShown: decisionPaths.length,
     copySections,
     pending,
     outboundRows,
-    outboundMissing: outbound === null,
     baseErrors: [...errors],
     allOperations,
   };
@@ -438,16 +408,13 @@ function assembleFiles(
     missions: base.missions,
     departments: base.departments,
     decisionLog: base.decisionLog,
-    metrics: base.metrics,
     happened: base.happened,
     decisions: base.decisions,
     decisionsTotal: base.decisionsTotal,
-    decisionsShown: base.decisionsShown,
     copySections: base.copySections,
     pending: base.pending,
     rows,
     errors: [...errors],
-    outboundMissing: base.outboundMissing,
     operations: known ?? new Set(base.allOperations),
     total: base.allOperations.length,
     shown: page.length,
@@ -457,16 +424,17 @@ function assembleFiles(
 export function WorkspaceReader({
   project,
   limit,
-  initial,
+  refresh,
   report,
 }: {
   project: Project;
   limit: number;
-  initial: ReadonlySet<string> | undefined;
+  /** Counts the times he asked to read everything again. */
+  refresh: number;
   report: (files: Files | null) => void;
 }) {
   const granted = useEnvironmentScope(project.environmentId, AuthFilesystemReadScope);
-  const known = useRef(initial);
+  const known = useRef<ReadonlySet<string> | undefined>(undefined);
   const limitRef = useRef(limit);
   const triggerRef = useRef<((mode: "refresh" | "more") => void) | null>(null);
   const publish = useEffectEvent(report);
@@ -553,6 +521,10 @@ export function WorkspaceReader({
     limitRef.current = limit;
     if (grew) triggerRef.current?.("more");
   }, [limit]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- he asked to read the files again now
+  useEffect(() => {
+    if (refresh) triggerRef.current?.("refresh");
+  }, [refresh]);
   return null;
 }
 
@@ -642,7 +614,18 @@ export function WorkspaceCoreProbe({
   const { id, environmentId, workspaceRoot } = project;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- lightweight core-carrying and active-company probe before full workspace reads
   useEffect(() => {
-    if (!granted) return;
+    if (!granted) {
+      // Nothing can be read here, so it is not a company he can see; waiting would never end.
+      publish({
+        hasCore: false,
+        hasAuthority: false,
+        hasLead: false,
+        hasVision: false,
+        hasRegistry: false,
+        explicitlyInactive: false,
+      });
+      return;
+    }
     let cancelled = false;
     const target = { id, environmentId, workspaceRoot };
     void Promise.all([

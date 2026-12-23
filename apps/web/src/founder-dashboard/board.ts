@@ -51,12 +51,20 @@ export function shorten(text: string, max: number): string {
 
 /** The question an agent ended on, in one sentence, so a list can show what it wants to know. */
 export function lastQuestion(message: string): string | null {
-  const sentences = plainDisplayText(
-    message.replace(/```[\s\S]*?```/g, "").replace(/^[|#>].*$/gm, ""),
-  )
-    .match(/[^.!?]+[.!?]+/g)
-    ?.filter((sentence) => sentence.trim().endsWith("?"));
-  return sentences?.length ? shorten(sentences.at(-1)!.trim(), 160) : null;
+  const question = message
+    .replaceAll("\r\n", "\n")
+    .replace(/```[\s\S]*?```/g, "")
+    // Tables and quoted text are not the agent asking.
+    .replace(/^\s*[|>].*$/gm, "\n")
+    // A heading or a list item is its own thought, whether or not a blank line sets it apart.
+    .split(/\n{2,}|\n(?=\s*(?:#{1,6}\s|[-*•]\s|\d+[.)]\s))|(?<=^#{1,6}\s[^\n]*)\n/m)
+    .flatMap((block) =>
+      plainDisplayText(block.trim().replace(/^(?:#{1,6}|[-*•]|\d+[.)])\s+/, "")).split(
+        /(?<=[.!?])\s+/,
+      ),
+    )
+    .findLast((sentence) => sentence.endsWith("?"));
+  return question ? shorten(question, 160) : null;
 }
 
 export interface Blocker {
@@ -81,7 +89,7 @@ export function parseBlockers(markdown: string | null | undefined): Blocker[] | 
     const text = raw.replace(/\s*\n\s*/g, " ").trim();
     const lead = /^\*\*(.+?)\*\*:?\s*(.*)$/.exec(text);
     if (!lead) return null;
-    const [detail = "", unblocks] = lead[2]!.split(/\s*\*Unblocks:?\*:?\s*/i);
+    const [detail = "", unblocks] = lead[2]!.split(/\s*\*{0,2}\bUnblocks:?\*{0,2}:?\s*/i);
     blockers.push({
       title: plainDisplayText(lead[1]!).replace(/:$/, ""),
       detail: capitalize(plainDisplayText(detail)),
@@ -111,18 +119,26 @@ export function ruleItems(clause: string | null | undefined): RuleItem[] {
     .replace(/\s*\((?:decisions?|D)\s?\d[^)]*\)/g, "")
     .trim();
   if (!text) return [];
-  const bullets = text.split(/^\s*-\s+(?=\*\*)/m).slice(1);
+  // Bold bullets are the rules, and plain ones under them belong to their detail.
+  const [intro = "", ...bullets] = text.split(
+    /^\s*-\s+\*\*/m.test(text) ? /^\s*-\s+(?=\*\*)/m : /^\s*-\s+/m,
+  );
   const parts = bullets.length
-    ? bullets
+    ? // "Only these:" introduces the list. A whole sentence in front of it is a rule too.
+      [...(intro.trim() && !intro.trim().endsWith(":") ? [intro.trim()] : []), ...bullets]
     : text
         .replace(/\s*\n\s*/g, " ")
         .replace(/,\s+as below\b/g, ", except what goes out without you")
+        .replace(/\s*\(see (?:above|below)\)/g, "")
         .replace(/\s+below\b/g, "")
         .replace(/\bthis file or the priorities above\b/g, "these rules or your priorities")
         .replace(/`?DECISIONS\.md`?/g, "the decision list")
         // "That covers …" explains the sentence before it.
         .replace(/[.]\s+That covers\s+/g, ": ")
-        .split(/;\s+(?:and\s+)?|(?<=[.!?])\s+(?=[A-Z])/)
+        // A `;` inside parentheses qualifies the rule around it, often as an exception.
+        .replace(/\((?:[^()]|\([^()]*\))*\)/g, (aside) => aside.replaceAll(";", "\u0000"))
+        .split(/;\s+(?:and,?\s+)?|(?<=[.!?])\s+(?=[A-Z])/)
+        .map((part) => part.replaceAll("\u0000", ";"))
         // How agents should go about it is theirs to know, not a rule he set.
         .filter((part) => !/^(?:Bring|Departments|Do not ask|Prefer|Note)\b/.test(part));
   return parts.flatMap((part) => {
@@ -148,10 +164,15 @@ const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "
 
 /** "23 Dec", "5 Jan" or an ISO date, in the year that lies closest to `near`. */
 export function planDate(text: string, near: number): number | null {
-  const iso = /\d{4}-\d{2}-\d{2}/.exec(text)?.[0];
-  if (iso) return Date.parse(`${iso}T12:00:00`);
+  const iso = /\b\d{4}-\d{2}-\d{2}\b/.exec(text)?.[0];
+  if (iso) {
+    const at = Date.parse(`${iso}T12:00:00`);
+    return Number.isFinite(at) ? at : null;
+  }
   const match =
-    /(\d{1,2})\.?\s+(jan|feb|mar|apr|maj|may|jun|jul|aug|sep|okt|oct|nov|dec)[a-z]*/i.exec(text);
+    /\b([1-9]|[12]\d|3[01])\.?\s+(jan|feb|mar|apr|maj|may|jun|jul|aug|sep|okt|oct|nov|dec)(?:uary|ruary|ch|il|e|y|ust|t|tember|ober|ember|uar|ruar|ts|i)?\b/i.exec(
+      text,
+    );
   if (!match) return null;
   const month = MONTHS.indexOf(match[2]!.toLowerCase().replace("maj", "may").replace("okt", "oct"));
   const year = new Date(near).getFullYear();
@@ -167,9 +188,11 @@ function startOfDay(ms: number): number {
 export type ChoiceKind = "yes" | "edit" | "no" | "other";
 
 export function choiceKind(choice: string): ChoiceKind {
-  if (/^(?:no|nej|reject|afvis|stop|drop|don't|withdraw|park)\b/i.test(choice)) return "no";
-  if (/^(?:ret|ændr|edit|change|revise|juster)\b/i.test(choice)) return "edit";
-  return /\b(?:ja|yes|ok|approved?|godkendt?)\b/i.test(choice) ? "yes" : "other";
+  const words = choice.replace(/^\d+[.):\s]+/, "");
+  if (/^(?:no|nej|reject|afvis|stop|drop|don't|withdraw|park)\b/i.test(words)) return "no";
+  if (/^(?:ret|ændr|edit|change|revise|juster)\b/i.test(words)) return "edit";
+  if (!/\b(?:ja|yes|ok|approved?|godkendt?)\b/i.test(words)) return "other";
+  return /\b(?:not|ikke|don't)\b/i.test(words) ? "no" : "yes";
 }
 
 /** Whether the question marks this choice as the agents' advice, on the button or in its table. */
@@ -278,7 +301,7 @@ export function parseHappened(contents: string): HappenedLine[] {
       );
     if (!match) return [];
     const at = Date.parse(`${match[1]}T${match[2] ?? "12:00"}:00`);
-    const link = /https?:\/\/\S+/.exec(match[5] ?? "")?.[0] ?? null;
+    const link = /https?:\/\/[^\s<>]*[^\s<>).,;:]/.exec(match[5] ?? "")?.[0] ?? null;
     return Number.isFinite(at)
       ? [{ at, by: match[3]!.trim(), what: plainDisplayText(match[4]!), link }]
       : [];
@@ -353,7 +376,6 @@ export function buildPast<
     day[kind] = (day[kind] ?? 0) + 1;
     quiet.set(startOfDay(at), day);
   };
-  const spaceOf = new Map(input.spaces.map((space) => [space.groupKey, space] as const));
 
   // Two checkouts of one company hold the same lines.
   const told = new Set<string>();
@@ -479,7 +501,9 @@ export function buildPast<
   }
 
   for (const said of input.said) {
-    const space = spaceOf.get(said.groupKey);
+    const homes = input.spaces.filter((space) => space.groupKey === said.groupKey);
+    const home = homes.find((space) => space.threads.some((t) => t.id === said.threadId));
+    const space = home ?? homes[0];
     if (!space) continue;
     // The agents' own record of an answer replaces what this app remembered sending.
     if (
@@ -487,6 +511,7 @@ export function buildPast<
       entries.some(
         (e) =>
           e.kind === "decided" &&
+          e.groupKey === said.groupKey &&
           e.key.includes(`:${said.decisionId}:`) &&
           e.at >= said.at - 60_000,
       )
@@ -564,9 +589,13 @@ export interface AnswerDraft {
   readonly editedText: string | null;
   readonly showAgain: boolean;
   readonly never: boolean;
-  readonly status: "idle" | "sending" | "failed";
+  readonly status: "idle" | "sending" | "sent" | "failed";
   /** Held from the first keystroke, so a live thread list cannot redirect the answer. */
-  readonly thread: { readonly environmentId: string; readonly threadId: string } | null;
+  readonly thread: {
+    readonly environmentId: string;
+    readonly threadId: string;
+    readonly guessed: boolean;
+  } | null;
 }
 
 export const EMPTY_ANSWER: AnswerDraft = {
@@ -592,16 +621,16 @@ export function isStarted(draft: AnswerDraft | undefined): boolean {
  */
 export function readAnswer(draft: AnswerDraft, kind: ChoiceKind | null, original: string | null) {
   const rewriting = draft.editedText !== null && kind !== "no" && kind !== "other";
-  const rewrite =
-    rewriting && draft.editedText!.trim() !== original?.trim() ? draft.editedText!.trim() : null;
+  const text = draft.editedText?.trim() ?? "";
+  const rewrite = rewriting && text && text !== original?.trim() ? text : null;
   const canAskAgain = kind === "edit" || rewriting;
   const again = canAskAgain && draft.showAgain;
   const remarks = draft.notes.filter((note) => note.text.trim());
   const comment = draft.comment.trim();
 
   const parts = [
-    // His rewritten text says it all. "Change the text" in front of it would only confuse.
-    rewrite !== null && kind === "edit" ? "" : draft.choice.trim(),
+    // His rewritten text says it all. "Change the text" or a yes before "show me again" would confuse.
+    rewrite !== null && (kind === "edit" || again) ? "" : draft.choice.trim(),
     comment,
     ...remarks.map((note) => `On “${note.quote.trim()}”: ${note.text.trim()}`),
   ].filter(Boolean);

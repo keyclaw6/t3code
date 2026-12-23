@@ -25,8 +25,8 @@ import {
   type ParsedDecision,
   type TimedLane,
 } from "./decisions";
-import { cardVersionKey } from "./local";
-import type { Metric, Outbound, Pending } from "./records";
+import { cardVersionKey, SENT_EXPIRY_MS } from "./local";
+import type { Outbound, Pending } from "./records";
 
 export const COMPANY = "founder.company";
 export const INITIAL_OPERATION_LIMIT = 24;
@@ -182,7 +182,6 @@ export interface MergedDecisionEntry<
   readonly decision: ParsedDecision;
   readonly thread: TSpace["threads"][number] | undefined;
   readonly authority: string | null | undefined;
-  readonly stale: readonly { readonly env: string; readonly behind: number }[];
   readonly conflict: readonly MergedDecisionConflictCopy<TSpace>[] | null;
 }
 
@@ -249,7 +248,6 @@ export function mergeDecisions<
           decision: chosen.decision,
           thread: matched,
           authority,
-          stale: merged.stale,
           conflict: null,
         });
       } else {
@@ -263,7 +261,6 @@ export function mergeDecisions<
           decision: primary.decision,
           thread: matched,
           authority,
-          stale: [],
           conflict: merged.copies.map((c) => ({
             env: c.env,
             space: c.meta.space,
@@ -380,7 +377,6 @@ export interface CompanyOverview {
   readonly label: string;
   readonly authority: string | null | undefined;
   readonly plan: string | null | undefined;
-  readonly metrics: readonly Metric[] | null | undefined;
 }
 
 export interface CompanyPlanSummary<
@@ -398,22 +394,10 @@ export interface CompanyPlanSummary<
   readonly decisionLog: readonly DecisionLogEntry[];
   readonly timedLanes: readonly TimedLane[];
   readonly boardMembers: readonly string[];
-  readonly usesClickUpDecisions: boolean;
   readonly recordedLead: DecisionOrigin | null;
   readonly leadThread: TSpace["threads"][number] | undefined;
   readonly primarySpace: TSpace | undefined;
   readonly members: readonly TSpace[];
-}
-
-function metricsFreshness(metrics: readonly Metric[]) {
-  let latest = -Infinity;
-  for (const item of metrics) {
-    if (item.asOf) {
-      const ts = Date.parse(item.asOf);
-      if (Number.isFinite(ts) && ts > latest) latest = ts;
-    }
-  }
-  return latest;
 }
 
 export function mergeCompanyOverviews<
@@ -425,7 +409,6 @@ export function mergeCompanyOverviews<
       | {
           readonly authority: string | null | undefined;
           readonly plan: string | null | undefined;
-          readonly metrics: readonly Metric[] | null | undefined;
         }
       | null
       | undefined;
@@ -442,17 +425,6 @@ export function mergeCompanyOverviews<
     const plan =
       loaded.find((s) => typeof s.files?.plan === "string")?.files?.plan ??
       (loaded.every((s) => s.files?.plan === null) ? null : undefined);
-    const withMetrics = loaded.flatMap((s) => (s.files?.metrics ? [s.files.metrics] : []));
-    let metrics: readonly Metric[] | null | undefined;
-    if (withMetrics.length) {
-      metrics = withMetrics.reduce((best, next) => {
-        if (best.length === 0 && next.length > 0) return next;
-        if (next.length === 0 && best.length > 0) return best;
-        return metricsFreshness(next) > metricsFreshness(best) ? next : best;
-      });
-    } else {
-      metrics = loaded.every((s) => s.files?.metrics === null) ? null : undefined;
-    }
     const baseName = /^# (.+?) — /m.exec(authority ?? "")?.[1] ?? members[0]!.groupName;
     const envs = [
       ...new Set(
@@ -462,7 +434,7 @@ export function mergeCompanyOverviews<
       ),
     ];
     const label = envs.length ? `${baseName} · ${envs.join(", ")}` : baseName;
-    result.push({ groupKey, label, authority, plan, metrics });
+    result.push({ groupKey, label, authority, plan });
   }
   return result;
 }
@@ -495,7 +467,6 @@ export function mergeCompanyPlans<
           readonly missions: readonly MissionEntry[];
           readonly departments: readonly DepartmentSummary[];
           readonly decisionLog: readonly DecisionLogEntry[];
-          readonly metrics: readonly Metric[] | null | undefined;
         }
       | null
       | undefined;
@@ -538,9 +509,6 @@ export function mergeCompanyPlans<
     const boardMembers = parseBoardMembers(overview.authority);
     const companyName =
       /^# (.+?) — /m.exec(overview.authority ?? "")?.[1] ?? members[0]?.groupName ?? overview.label;
-    const usesClickUpDecisions = /canonical ClickUp task|ClickUp\s+`?[a-z0-9]{6,}/i.test(
-      overview.authority ?? "",
-    );
     const leadAgentsText =
       loaded.find((s) => typeof s.files?.leadAgents === "string")?.files?.leadAgents ?? null;
     const recordedLead = parseRecordedLeadThread(leadAgentsText);
@@ -556,7 +524,6 @@ export function mergeCompanyPlans<
       decisionLog,
       timedLanes,
       boardMembers,
-      usesClickUpDecisions,
       recordedLead,
       leadThread,
       primarySpace: loaded[0] ?? members[0],
@@ -620,14 +587,21 @@ export function resolveReplyRoute<T extends RoutableThread>(input: {
   readonly origin: DecisionOrigin | null;
   readonly members: readonly { readonly project: Project; readonly threads: readonly T[] }[];
   readonly recordedLead: DecisionOrigin | null;
-  /** The conversation an answer was started for. */
-  readonly held: { readonly environmentId: string; readonly threadId: string } | null;
+  /** The conversation an answer was started for, and whether that was a guess. */
+  readonly held: {
+    readonly environmentId: string;
+    readonly threadId: string;
+    readonly guessed: boolean;
+  } | null;
 }): { readonly thread: T; readonly guessed: boolean } | null {
   const threads = input.members.flatMap((member) => member.threads);
   const open = threads.filter(isEligibleReplyThread);
-  const find = (ref: DecisionOrigin | null) =>
+  const finished = threads.filter((thread) =>
+    isEligibleReplyThread({ ...thread, settledOverride: null }),
+  );
+  const find = (ref: DecisionOrigin | null, among: readonly T[]) =>
     ref
-      ? open.find(
+      ? among.find(
           (thread) =>
             thread.id === ref.threadId &&
             (!ref.environmentId || thread.environmentId === ref.environmentId) &&
@@ -637,14 +611,14 @@ export function resolveReplyRoute<T extends RoutableThread>(input: {
   const newest = (candidates: readonly T[]) =>
     candidates.toSorted((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""))[0];
 
+  const held = find(input.held, finished);
+  if (held) return { thread: held, guessed: input.held!.guessed };
   const known =
-    find(input.held) ??
-    find(input.origin) ??
-    findStandingLeadThread(input.recordedLead, input.members);
+    find(input.origin, open) ??
+    findStandingLeadThread(input.recordedLead, input.members) ??
+    find(input.origin, finished);
   if (known) return { thread: known, guessed: false };
-  const guess =
-    newest(open) ??
-    newest(threads.filter((thread) => isEligibleReplyThread({ ...thread, settledOverride: null })));
+  const guess = newest(open) ?? newest(finished);
   return guess ? { thread: guess, guessed: true } : null;
 }
 
@@ -655,11 +629,6 @@ export interface ActiveJobRow {
   readonly mode: "working" | "delegated";
   readonly subagentCount: number;
   readonly startedAt: string | null;
-}
-
-export interface ActiveJobsSummary {
-  readonly jobs: readonly ActiveJobRow[];
-  readonly orphanHelperCount: number;
 }
 
 function isTopLevelJob(thread: EnvironmentThreadShell): boolean {
@@ -714,7 +683,7 @@ export function selectActiveJobs<
     readonly groupName: string;
     readonly threads: readonly EnvironmentThreadShell[];
   },
->(spaces: readonly TSpace[]): ActiveJobsSummary {
+>(spaces: readonly TSpace[]): ActiveJobRow[] {
   const byKey = new Map<string, EnvironmentThreadShell>();
   const metaByKey = new Map<string, { groupKey: string; companyName: string }>();
 
@@ -729,16 +698,12 @@ export function selectActiveJobs<
   }
 
   const descendantsByRoot = new Map<string, Set<string>>();
-  let orphanHelperCount = 0;
 
   for (const [key, thread] of byKey) {
     if (isTopLevelJob(thread)) continue;
     if (!isThreadActivelyWorking(thread)) continue;
     const rootKey = resolveListedAncestorKey(thread, byKey);
-    if (!rootKey) {
-      orphanHelperCount++;
-      continue;
-    }
+    if (!rootKey) continue;
     let set = descendantsByRoot.get(rootKey);
     if (!set) {
       set = new Set();
@@ -771,14 +736,12 @@ export function selectActiveJobs<
     });
   }
 
-  jobs.sort(
+  return jobs.sort(
     (a, b) =>
       Number(a.mode === "delegated") - Number(b.mode === "delegated") ||
       (b.startedAt ?? "").localeCompare(a.startedAt ?? "") ||
       a.companyName.localeCompare(b.companyName),
   );
-
-  return { jobs, orphanHelperCount };
 }
 
 /** What kind of attention an item takes: reply so an agent can go on, choose, approve, or do. */
@@ -890,6 +853,7 @@ export function findOpenTurns<
         isEligibleReplyThread(thread) &&
         !thread.pinnedAt &&
         !input.standing.has(thread.id) &&
+        // An older server leaves this out. Better to show such a conversation than to hide it.
         thread.latestUserAuthoredMessageAt !== null &&
         thread.latestRun?.status === "completed" &&
         Number.isFinite(Date.parse(thread.latestRun.completedAt ?? "")) &&
@@ -982,16 +946,18 @@ export function buildAttentionQueue<
       input.now,
     );
     const armedSoon =
-      (timer.kind === "eligible_armed" || timer.kind === "running_or_queued") &&
+      (timer.kind === "eligible_armed" ||
+        timer.kind === "running_or_queued" ||
+        timer.kind === "host_offline") &&
       timer.publishAt - input.now <= FORTY_EIGHT_HOURS_MS;
 
     const snoozeUntil = input.snoozes[versionKey];
     const sentAt = input.sentReceipts[versionKey];
-    if (!armedSoon && snoozeUntil !== undefined) {
+    if (!armedSoon && snoozeUntil !== undefined && snoozeUntil > input.now) {
       parked.push({ entry, reason: "snoozed", timestamp: snoozeUntil });
       continue;
     }
-    if (!armedSoon && sentAt !== undefined) {
+    if (!armedSoon && sentAt !== undefined && input.now - sentAt < SENT_EXPIRY_MS) {
       parked.push({ entry, reason: "sent", timestamp: sentAt });
       continue;
     }

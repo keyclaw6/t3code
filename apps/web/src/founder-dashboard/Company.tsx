@@ -176,7 +176,7 @@ function TeamsView({
   const threads = new Map(
     spaces.flatMap((s) => s.threads.map((t) => [t.id as string, t] as const)),
   );
-  const { jobs } = selectActiveJobs(spaces);
+  const jobs = selectActiveJobs(spaces);
   const failing = running.filter((task) => reportedScheduledRunStatus(task) === "failed");
   const dayLabel = useDayLabel(now);
   const told = [

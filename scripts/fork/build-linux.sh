@@ -3,6 +3,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 [[ $(uname -sm) == 'Linux x86_64' ]]
+# Staging takes gigabytes, more than the quota on a memory-backed /tmp.
+export TMPDIR=${XDG_CACHE_HOME:-$HOME/.cache}/t3code-fork-build
+mkdir -p "$TMPDIR"
 if [[ $(getconf GNU_LIBC_VERSION | sort -V - <(echo 'glibc 2.39') | tail -1) != 'glibc 2.39' ]]; then
   root=$(mktemp -d)
   trap 'rm -rf -- "$root"' EXIT

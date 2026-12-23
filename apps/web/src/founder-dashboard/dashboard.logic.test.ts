@@ -12,7 +12,6 @@ import {
   canDisableScheduledTask,
   computeLaneStreaks,
   detectLegacyArtifact,
-  stripTechnicalIds,
   summarizeLegacyDecider,
   evaluateLiveTimer,
   extractCopySection,
@@ -35,17 +34,8 @@ import {
   parseVisualFence,
   reflowCopyText,
 } from "./decisions";
-import {
-  category,
-  isAutonomous,
-  parseAuthority,
-  parseMetrics,
-  parseOperation,
-  parseOutbound,
-  parsePending,
-  parsePlan,
-  requestHold,
-} from "./records";
+import { cardVersionKey } from "./local";
+import { parseAuthority, parseOperation, parseOutbound, parsePending, parsePlan } from "./records";
 import {
   buildAttentionQueue,
   decisionPage,
@@ -133,26 +123,6 @@ describe("company files", () => {
     expect(parsePending(JSON.stringify({ ...decision, status: "closed" }))).toBeNull();
   });
 
-  it("keeps real zeroes separate from missing readings and incompatible units", () => {
-    const readings = [
-      { label: "Sites", value: 0 },
-      { label: "Capacity", unit: "kWh", value: 88 },
-    ];
-    expect(parseMetrics(JSON.stringify({ metrics: readings }))).toEqual(readings);
-    expect(() => parseMetrics('[{"label":"Sites","value":null}]')).toThrow();
-  });
-
-  it("pairs a definition with a reading only by ID within this file", () => {
-    const def = { id: "count", label: "Orders", unit: "orders" };
-    const other = { id: "energy", label: "Consumption", unit: "kWh" };
-    const reading = { id: "count", value: 0 };
-    const lines = [def, other, reading].map((r) => JSON.stringify(r)).join("\n");
-    expect(parseMetrics(lines)).toEqual([{ ...def, ...reading }]);
-    expect(() => parseMetrics(JSON.stringify([other, reading]))).toThrow();
-    expect(() => parseMetrics(JSON.stringify([{ ...def, value: null }]))).toThrow();
-    expect(() => parseMetrics(JSON.stringify([def, { ...reading, unit: "kWh" }]))).toThrow();
-  });
-
   it("deduplicates revisions and flags bad lines without promoting ambiguous receipts", () => {
     const next = {
       ...row,
@@ -163,7 +133,6 @@ describe("company files", () => {
     };
     const feed = parseOutbound([JSON.stringify(row), "{", JSON.stringify(next)].join("\n"));
     expect(feed).toEqual({ rows: [next], invalid: 1 });
-    expect(isAutonomous(next)).toBe(true);
     const operation = parseOperation(
       JSON.stringify({
         id: "mail",
@@ -180,8 +149,6 @@ describe("company files", () => {
       receipt: "mail:1",
       operation: { authorization_ref: "decision:12" },
     });
-    expect(category(operation)).toBe("email");
-    expect(isAutonomous(operation)).toBe(false);
   });
 
   it("prioritizes new receipts over dated history without claiming filename order is chronology", () => {
@@ -190,17 +157,6 @@ describe("company files", () => {
       "fresh",
       "web-2026-12-19",
     ]);
-  });
-
-  it("preserves other holds, refuses destructive repairs and records a request only once", () => {
-    const previous = { notes: "keep", holds: [{ lane: "mail", state: "requested", extra: 1 }] };
-    const result = requestHold(JSON.stringify(previous), row, at);
-    expect(JSON.parse(result!)).toEqual({
-      ...previous,
-      holds: [...previous.holds, { lane: "web", ref: "launch", state: "requested", at }],
-    });
-    expect(requestHold(result, row, at)).toBeNull();
-    expect(() => requestHold('{"unrelated":true}', row, at)).toThrow();
   });
 });
 
@@ -311,7 +267,6 @@ describe("live threads", () => {
         files: {
           authority: "# ZynexGroup — Policy\n",
           plan: null,
-          metrics: null,
           pending: [ask],
           rows: [opOld, syncedOutbound],
         },
@@ -324,7 +279,6 @@ describe("live threads", () => {
         files: {
           authority: "# ZynexGroup — Policy\n",
           plan: "## Horizon\nShip",
-          metrics: [{ label: "Sites", value: 4, asOf: at }],
           pending: [ask],
           rows: [opNew, syncedOutbound],
         },
@@ -337,7 +291,6 @@ describe("live threads", () => {
         files: {
           authority: null,
           plan: null,
-          metrics: null,
           pending: [ask],
           rows: [opNew],
         },
@@ -378,14 +331,12 @@ describe("live threads", () => {
       label: "ZynexGroup · omarchy, asus",
       authority: "# ZynexGroup — Policy\n",
       plan: "## Horizon\nShip",
-      metrics: [{ label: "Sites", value: 4, asOf: at }],
     });
     expect(overviews[1]).toEqual({
       groupKey: "repo:klarkladde",
       label: "Klarkladde · omarchy",
       authority: null,
       plan: null,
-      metrics: null,
     });
   });
 
@@ -700,17 +651,16 @@ describe("v2 decisions, live timers, blob receipts & provenance merge", () => {
       { env: "asus", text: "v2", vcs: cleanCurrent, meta: "asus" },
       { env: "omarchy", text: "v2", vcs: cleanBehind, meta: "omarchy" },
     ]);
-    expect(same).toMatchObject({ kind: "one", stale: [] });
+    expect(same).toMatchObject({ kind: "one" });
 
-    // Clean behind-default yields to clean current-default with explicit stale badge
-    const stale = mergeDecisionCopies([
+    // Clean behind-default yields to clean current-default
+    const behind = mergeDecisionCopies([
       { env: "asus", text: "v2", vcs: cleanCurrent, meta: "asus" },
       { env: "omarchy", text: "v1", vcs: cleanBehind, meta: "omarchy" },
     ]);
-    expect(stale).toMatchObject({
+    expect(behind).toMatchObject({
       kind: "one",
       use: { env: "asus" },
-      stale: [{ env: "omarchy", behind: 2 }],
     });
 
     // Dirty or ahead divergence MUST surface as conflict (never silently pick one!)
@@ -763,7 +713,6 @@ describe("v2 decisions, live timers, blob receipts & provenance merge", () => {
     ]);
     expect(merged).toHaveLength(1);
     expect(merged[0]!.decision.version).toBe(2);
-    expect(merged[0]!.stale).toEqual([{ env: "omarchy", behind: 2 }]);
     expect(merged[0]!.conflict).toBeNull();
   });
 
@@ -881,14 +830,10 @@ describe("v2 decisions, live timers, blob receipts & provenance merge", () => {
     const dept = parseDepartmentState(
       "social-media",
       "# Social media: current state\n\n## Now\nRunning LinkedIn.\n\n## Next\nReview batch 2.\n",
-      1,
-      3,
     );
     expect(dept).toEqual({
       slug: "social-media",
       name: "Social media",
-      inboxCount: 1,
-      queueCount: 3,
       sections: [
         { title: "Now", body: "Running LinkedIn." },
         { title: "Next", body: "Review batch 2." },
@@ -1182,7 +1127,7 @@ describe("v2 decisions, live timers, blob receipts & provenance merge", () => {
         origin,
         members,
         recordedLead: lead,
-        held: { environmentId: envAsus, threadId: tOverride.id },
+        held: { environmentId: envAsus, threadId: tOverride.id, guessed: false },
       }),
     ).toEqual({ thread: tOverride, guessed: false });
     expect(resolveReplyRoute({ origin, members, recordedLead: lead, held: null })).toEqual({
@@ -1201,12 +1146,26 @@ describe("v2 decisions, live timers, blob receipts & provenance merge", () => {
     ).toEqual({ thread: tLead, guessed: true });
 
     // Newest open before newest finished, and never a helper.
-    const onlyOther = mkThread("t-other", "Website fixes", { updatedAt: "2026-12-22T11:00:00Z" });
+    const tOther = mkThread("t-other", "Website fixes", { updatedAt: "2026-12-22T11:00:00Z" });
     const guess = (threads: (typeof member)["threads"]) =>
       resolveReplyRoute({ origin: null, members: only(threads), recordedLead: null, held: null });
-    expect(guess([tSubagent, tSettled, onlyOther])?.thread).toBe(onlyOther);
+    expect(guess([tSubagent, tSettled, tOther])?.thread).toBe(tOther);
     expect(guess([tSubagent, tSettled])?.thread).toBe(tSettled);
     expect(guess([tSubagent])).toBeNull();
+
+    // A guess he started writing to is still a guess, and a finished conversation still answers.
+    const held = { environmentId: envAsus, threadId: tOther.id, guessed: true };
+    expect(
+      resolveReplyRoute({ origin: null, members: only([tOther]), recordedLead: null, held }),
+    ).toEqual({ thread: tOther, guessed: true });
+    expect(
+      resolveReplyRoute({
+        origin: { environmentId: envAsus, threadId: tSettled.id },
+        members: only([tSettled, tOther]),
+        recordedLead: null,
+        held: null,
+      }),
+    ).toEqual({ thread: tSettled, guessed: false });
   });
 
   it("rolls up active subagents and multi-level delegated children onto top-level jobs in Teams", () => {
@@ -1288,16 +1247,15 @@ describe("v2 decisions, live timers, blob receipts & provenance merge", () => {
       },
     ]);
 
-    expect(summary.orphanHelperCount).toBe(1);
-    expect(summary.jobs).toHaveLength(2);
+    expect(summary).toHaveLength(2);
     // Direct working job comes first, deduplicating runningSubagentCount=2 against 1 visible child -> 2 (not 3!)
-    expect(summary.jobs[0]).toMatchObject({
+    expect(summary[0]).toMatchObject({
       mode: "working",
       subagentCount: 2,
       thread: { title: "Klarkladde CEO" },
     });
     // Delegated parent rolls up both child & grandchild -> 2 sub-agents
-    expect(summary.jobs[1]).toMatchObject({
+    expect(summary[1]).toMatchObject({
       mode: "delegated",
       subagentCount: 2,
       thread: { title: "Add Dineo Bookkeeping System" },
@@ -1331,7 +1289,6 @@ describe("v2 decisions, live timers, blob receipts & provenance merge", () => {
         members: [],
         thread: undefined,
         authority: "",
-        stale: [],
         conflict: null,
       };
     };
@@ -1404,6 +1361,23 @@ describe("v2 decisions, live timers, blob receipts & provenance merge", () => {
       "d-block-p2",
       "d-block-p1",
     ]);
+
+    // What he hid or answered comes back when its time is up, also while the board stays open.
+    const key = cardVersionKey("g-k", "d-errand", errand.decision.version);
+    const later = (at: number) =>
+      buildAttentionQueue({
+        spaces: [],
+        decisions: [errand],
+        pending: [],
+        tasksByEnv: {},
+        offlineEnvs: new Map(),
+        openTurns: [],
+        snoozes: { [key]: now + 60_000 },
+        sentReceipts: {},
+        now: at,
+        singleCompany: true,
+      }).items.length;
+    expect([later(now), later(now + 120_000)]).toEqual([0, 1]);
   });
 
   it("parses 3-horizon plans and computes truthful unchanged-approval streaks with batch dedupe", () => {
@@ -1602,11 +1576,6 @@ describe("v2 decisions, live timers, blob receipts & provenance merge", () => {
     expect(
       summarizeLegacyDecider("Kristian, 7 Dec 2026 in his website session", ["Kristian Bilstrup"]),
     ).toEqual({ label: "Kristian Bilstrup", isBoard: true, isAgent: false });
-    expect(
-      stripTechnicalIds(
-        "Closed (Gmail 1a297bda21d8ed95, session 81cc8140-19d5-44e7-9c11-1f92bd37729b, ticket #43453535).",
-      ),
-    ).toBe("Closed.");
   });
 
   it("preserves historical review items across versions, warns on >8 images or mixed copy+items, and rejects underscore counts", () => {

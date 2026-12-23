@@ -179,7 +179,6 @@ export type MergedDecisionCopies<TMeta = unknown> =
   | {
       readonly kind: "one";
       readonly use: DecisionSourceCopy<TMeta>;
-      readonly stale: readonly { readonly env: string; readonly behind: number }[];
     }
   | {
       readonly kind: "conflict";
@@ -1468,16 +1467,13 @@ export function mergeDecisionCopies<TMeta>(
   const uniqueTexts = new Set(copies.map((c) => c.text));
   if (uniqueTexts.size === 1) {
     const preferred = copies.find((c) => isCurrentCheckout(c.vcs)) ?? copies[0]!;
-    return { kind: "one", use: preferred, stale: [] };
+    return { kind: "one", use: preferred };
   }
   const live = copies.filter((c) => !isProvablyOlderCheckout(c.vcs));
   const liveTexts = new Set(live.map((c) => c.text));
   if (liveTexts.size === 1 && live.some((c) => isCurrentCheckout(c.vcs))) {
     const use = live.find((c) => isCurrentCheckout(c.vcs))!;
-    const stale = copies
-      .filter((c) => isProvablyOlderCheckout(c.vcs) && !liveTexts.has(c.text))
-      .map((c) => ({ env: c.env, behind: c.vcs?.behind ?? 0 }));
-    return { kind: "one", use, stale };
+    return { kind: "one", use };
   }
   return { kind: "conflict", copies: [...copies] };
 }
@@ -1618,8 +1614,6 @@ export interface DepartmentSummary {
   readonly slug: string;
   readonly name: string;
   readonly sections: readonly DepartmentSection[];
-  readonly inboxCount: number;
-  readonly queueCount: number;
 }
 
 function humanizeSlug(slug: string): string {
@@ -1630,12 +1624,7 @@ function humanizeSlug(slug: string): string {
     .join(" ");
 }
 
-export function parseDepartmentState(
-  slug: string,
-  contents: string,
-  inboxCount: number,
-  queueCount: number,
-): DepartmentSummary {
+export function parseDepartmentState(slug: string, contents: string): DepartmentSummary {
   const normalized = contents.replace(/^\uFEFF/, "").replaceAll("\r\n", "\n");
   const h1 = /^# (.+)$/m.exec(normalized)?.[1]?.trim();
   const cleanTitle = h1 ? h1.replace(/:\s*current state$/i, "").trim() : "";
@@ -1643,7 +1632,7 @@ export function parseDepartmentState(
   const sections = markdownSections(normalized, 2)
     .map((sec) => ({ title: sec.title, body: sec.body.trim() }))
     .filter((sec) => sec.title && sec.body);
-  return { slug, name, sections, inboxCount, queueCount };
+  return { slug, name, sections };
 }
 
 export interface DecisionLogEntry {
@@ -1985,25 +1974,6 @@ export function summarizeLegacyDecider(
     return { label: head, isBoard: true, isAgent: false };
   }
   return { label: head.slice(0, 40) || null, isBoard: false, isAgent: false };
-}
-
-/**
- * Removes raw session UUIDs, Gmail hex IDs, and parenthetical code references from short
- * card summaries while preserving human-readable outcome sentences (full text stays in Inspect).
- */
-export function stripTechnicalIds(text: string): string {
-  return text
-    .replace(/\bsession\s+[0-9a-f-]{8,}\b/gi, "")
-    .replace(/\bGmail\s+[0-9a-f]{12,}\b/gi, "")
-    .replace(/\b(?:ticket\s+)?#\d{5,}\b/gi, "")
-    .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, "")
-    .replace(/\b[0-9a-f]{7,40}\b/g, "")
-    .replace(/\(\s*[,;·\s]*\)/g, "")
-    .replace(/\(\s*[,;·]+\s*/g, "(")
-    .replace(/\s+([,.;:])/g, "$1")
-    .replace(/([,;:])\s*\)/g, ")")
-    .replace(/\s{2,}/g, " ")
-    .trim();
 }
 
 /**

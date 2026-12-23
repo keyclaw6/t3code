@@ -58,59 +58,10 @@ const pending = Schema.Struct({
   status: optional,
   version: Schema.optional(Schema.Union([Schema.Number, text])),
 });
-const metric = Schema.Struct({
-  id: optional,
-  label: optional,
-  value: Schema.optional(Schema.Finite),
-  unit: optional,
-  previous: Schema.optional(Schema.Finite),
-  asOf: optional,
-  quality: optional,
-  source: optional,
-});
-const metrics = Schema.Array(metric);
-
 export type Outbound = typeof outbound.Type & {
   readonly operation?: typeof operation.Type;
 };
 export type Pending = typeof pending.Type;
-export type Metric = ReturnType<typeof parseMetrics>[number];
-const decodeMetrics = Schema.decodeUnknownSync(Schema.Union([metrics, Schema.Struct({ metrics })]));
-const isHoldFile = Schema.is(
-  Schema.Struct({
-    holds: Schema.Array(Schema.Struct({ lane: text, state: text })),
-  }),
-);
-
-export function parseMetrics(contents: string) {
-  let input: unknown;
-  try {
-    input = JSON.parse(contents);
-  } catch {
-    // The proposal also allows separate definition and reading lines.
-    input = contents
-      .split("\n")
-      .filter((line) => line.trim())
-      .map((line): unknown => JSON.parse(line));
-  }
-  const value = decodeMetrics(input);
-  const rows = "metrics" in value ? value.metrics : value;
-  const labels = new Map<string, typeof metric.Type>();
-  for (const row of rows) {
-    if (row.value !== undefined) continue;
-    if (!row.id || !row.label || labels.has(row.id)) throw new Error("Ambiguous metric");
-    labels.set(row.id, row);
-  }
-  return rows.flatMap((row) => {
-    if (row.value === undefined) return [];
-    const def = row.id ? labels.get(row.id) : undefined;
-    const label = row.label ?? def?.label;
-    if (!label || (def?.unit && row.unit && def.unit !== row.unit))
-      throw new Error("Unmatched metric");
-    return [{ ...def, ...row, label, value: row.value }];
-  });
-}
-
 export function parsePending(contents: string) {
   const item = Schema.decodeUnknownSync(pending)(JSON.parse(contents));
   if (!item.question && !item.title && !item.material && !item.work)
@@ -154,19 +105,6 @@ export function parseOperation(contents: string): Outbound {
   });
 }
 
-export function category(row: Outbound) {
-  const kind = row.operation ? row.operation.target : row.type;
-  if (/e-?mail|gmail|reply/i.test(kind)) return "email";
-  if (/website|deploy|web_change/i.test(kind)) return "website";
-  if (/social|ad_creative|linkedin|facebook|instagram/i.test(kind)) return "social";
-  if (/document|deck|presentation|pdf/i.test(kind)) return "document";
-  return "other";
-}
-
-export function isAutonomous(row: Outbound) {
-  return row.autonomous ?? row.mode?.toLowerCase() === "autonomous";
-}
-
 export function images(item: Pending | Outbound) {
   return [
     ...new Set(
@@ -208,16 +146,4 @@ export function parsePlan(contents: string) {
       const [title, ...body] = part.trim().split("\n");
       return { title: title ?? "", body: body.join("\n").trim() };
     });
-}
-
-// The stock write RPC replaces a whole file. Refuse an unfamiliar shape rather than erasing it.
-export function requestHold(contents: string | null, item: Outbound, at: string) {
-  if (!item.lane) throw new Error("No lane");
-  const file: unknown = contents === null ? { holds: [] } : JSON.parse(contents);
-  if (!isHoldFile(file)) throw new Error("Unexpected holds format");
-  if (file.holds.some((hold) => hold.lane === item.lane && hold.state !== "released")) {
-    return null;
-  }
-  const entry = { lane: item.lane, state: "requested", ref: item.ref, at };
-  return JSON.stringify({ ...file, holds: [...file.holds, entry] }, null, 2) + "\n";
 }

@@ -90,6 +90,11 @@ const VIEW_KEYS: Readonly<Record<string, View>> = {
   c: "company",
 };
 
+/** Which checkout of a company to believe first: the main branch, with the fewest commits missing. */
+function checkoutAge(vcs: CheckoutVcsFacts | null | undefined): number {
+  return vcs ? (vcs.onDefault ? 0 : 10_000) + vcs.behind : 100_000;
+}
+
 function displayCompanyName(raw: string): string {
   return /^zynexbot$/i.test(raw) ? "ZynexGroup" : raw;
 }
@@ -254,12 +259,13 @@ export default function Dashboard() {
           files,
           vcs,
         };
-      });
+      })
+      .toSorted((a, b) => checkoutAge(a.vcs) - checkoutAge(b.vcs));
   });
 
   const liveEnvIds: EnvironmentId[] = [...new Set(allSpaces.map((s) => s.project.environmentId))];
 
-  const decisionsOf = (spaces: Workspace[]) => mergeDecisions(spaces);
+  const allDecisions = mergeDecisions(allSpaces);
   const turnKey = (thread: Thread) =>
     `${thread.environmentId}:${thread.id}:${thread.latestRun?.completedAt ?? ""}`;
   const turns = findOpenTurns({
@@ -271,22 +277,27 @@ export default function Dashboard() {
       ...Object.values(tasksByEnv).flatMap((list) =>
         (list ?? []).flatMap((task) => (task.threadId as string | null) ?? []),
       ),
-      ...decisionsOf(allSpaces).flatMap((entry) =>
+      ...allDecisions.flatMap((entry) =>
         isOpenDecision(entry.decision.state) && entry.thread ? (entry.thread.id as string) : [],
       ),
     ]),
     now,
   });
+  const unread = turns.filter(({ thread }) => questions[turnKey(thread)] === undefined);
   const openTurns = turns.flatMap(({ space, thread }) => {
     const question = questions[turnKey(thread)];
     return question === undefined ? [] : [{ space, thread, question }];
   });
 
+  const focused = Boolean(effectiveFocus);
+  const mine = (row: { readonly groupKey: string }) => !focused || row.groupKey === effectiveFocus;
+  const spaces = allSpaces.filter(mine);
+  const decisions = allDecisions.filter(mine);
   // One queue feeds every count, so the switcher, the tab and the pages always agree.
-  const queueFor = (spaces: Workspace[], singleCompany: boolean) =>
+  const queueFor = (spaces: Workspace[], decisions: typeof allDecisions, singleCompany: boolean) =>
     buildAttentionQueue({
       spaces,
-      decisions: decisionsOf(spaces),
+      decisions,
       pending: mergePendingItems(spaces),
       tasksByEnv,
       offlineEnvs,
@@ -296,25 +307,25 @@ export default function Dashboard() {
       now,
       singleCompany,
     });
-  const globalQueue = queueFor(allSpaces, false);
-  const focused = Boolean(effectiveFocus);
-  const spaces = focused ? allSpaces.filter((s) => s.groupKey === effectiveFocus) : allSpaces;
-  const queue = focused ? queueFor(spaces, true) : globalQueue;
+  const globalQueue = queueFor(allSpaces, allDecisions, false);
+  const queue = focused ? queueFor(spaces, decisions, true) : globalQueue;
   const plans = mergeCompanyPlans(spaces);
-  const decisions = decisionsOf(spaces);
-  const past = buildPast<Workspace>({
-    spaces,
-    decisions,
-    outbound: mergeOutboundRows(spaces).map(({ space, row, thread }) => ({
-      space,
-      row,
-      thread: thread as Thread | undefined,
-    })),
-    said,
-  });
-  const tasks = Object.values(tasksByEnv).flatMap((list) => list ?? []);
   // Company is about one company, so it only exists once one is picked.
   const current: View = view === "company" && !focused ? "overview" : view;
+  const past =
+    current === "overview" || current === "past"
+      ? buildPast<Workspace>({
+          spaces,
+          decisions,
+          outbound: mergeOutboundRows(spaces).map(({ space, row, thread }) => ({
+            space,
+            row,
+            thread: thread as Thread | undefined,
+          })),
+          said,
+        })
+      : [];
+  const tasks = Object.values(tasksByEnv).flatMap((list) => list ?? []);
 
   const views: readonly (readonly [View, string])[] = [
     ["overview", gt`Overview`],
@@ -435,12 +446,12 @@ export default function Dashboard() {
           report={(probe) => setProbes((old) => ({ ...old, [key]: probe }))}
         />
       ))}
-      {allSpaces.map(({ key, project }) => (
+      {allSpaces.map(({ key, groupKey, project }) => (
         <WorkspaceReader
-          key={JSON.stringify([key, refresh])}
-          initial={sources[key]?.operations}
+          key={key}
           project={project}
-          limit={limit}
+          limit={mine({ groupKey }) ? limit : INITIAL_OPERATION_LIMIT}
+          refresh={refresh}
           report={(files) => setSources((old) => ({ ...old, [key]: files }))}
         />
       ))}
@@ -459,7 +470,8 @@ export default function Dashboard() {
         />
       ))}
 
-      {turns.map(({ thread }) => (
+      {/* Only until its question is known. A run that ends later is a new one to read. */}
+      {unread.map(({ thread }) => (
         <OpenTurnReader
           key={turnKey(thread)}
           thread={thread}
@@ -555,8 +567,8 @@ export default function Dashboard() {
                   if (answered) {
                     setAnswers((old) => ({ ...old, [answerKey(answered)]: EMPTY_ANSWER }));
                   }
-                  // On to the next of the same kind, unless he has already gone somewhere else.
-                  setSelected((at) => ((at ?? queue.items[0]?.key) === from ? next : at));
+                  // On to the next one, unless he has already gone somewhere else.
+                  setSelected((at) => (at === from ? next : at));
                 }}
                 onBringBack={({ groupKey, decision }, reason) =>
                   reason === "sent"

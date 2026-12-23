@@ -59,6 +59,7 @@ import {
   SpeechTextarea,
   useDuration,
   useOpenThread,
+  useOneAtATime,
   useSendToThread,
   type CommitDiffState,
   type Thread,
@@ -238,6 +239,7 @@ export function DecisionCard({
   const duration = useDuration();
   const reasonLabel = useReasonLabel();
   const send = useSendToThread();
+  const once = useOneAtATime();
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const { decision, space, members } = entry;
   const answerable = item !== undefined;
@@ -316,11 +318,10 @@ export function DecisionCard({
     decision.preview !== null ||
     decision.commit !== null;
   // One text shown once is the only case where "my version" is unambiguous.
-  const original =
-    !perAsk && copies.length === 1 && copies[0]!.found?.text
+  const editable =
+    !perAsk && copies.length === 1 && copies[0]!.found?.text && artifact?.type !== "web"
       ? editableText(artifact, copies[0]!.found.text)
-      : null;
-
+      : "";
   const summary = decision.asks
     .map((ask) => ask.text.trim())
     .filter((text) => text && text !== decision.title.trim())
@@ -329,6 +330,7 @@ export function DecisionCard({
 
   // A newer unsent version, missing text or an unreadable commit all mean: do not say yes blindly.
   const yesBlocked = decision.draft !== null || missingCopy || commitBlocked;
+  const original = editable && !yesBlocked ? editable : null;
   const named = [...new Set(decision.asks.flatMap((ask) => ask.replies))];
   const outdated = decision.draft !== null;
   const choices = outdated
@@ -344,28 +346,39 @@ export function DecisionCard({
     if (decision.kind === "errand") return "other";
     return (["yes", "edit", "no"] as const)[choices.indexOf(option)] ?? "other";
   };
-  const chosen = draft.choice ? kindOf(draft.choice) : null;
-  const answer = readAnswer(draft, chosen, original);
+  // The question may have changed under a choice he already made. Then it is no longer his answer.
+  const choice = choices.includes(draft.choice) ? draft.choice : "";
+  const chosen = choice ? kindOf(choice) : null;
+  const answer = readAnswer({ ...draft, choice }, chosen, original);
+  const sending = draft.status === "sending";
   const actorReady = boardMembers.length <= 1 || Boolean(actor);
   const sendDisabled =
     !targetThread ||
     !canSend ||
     !answer.text ||
     answer.needsWords ||
+    // The text may have changed or gone missing while he was answering.
+    (yesBlocked && (chosen === "yes" || answer.hasRewrite)) ||
     !actorReady ||
-    draft.status === "sending";
+    sending;
 
   function write(change: Partial<AnswerDraft>) {
     onDraft({
       ...change,
       ...(targetThread && !draft.thread
-        ? { thread: { environmentId: targetThread.environmentId, threadId: targetThread.id } }
+        ? {
+            thread: {
+              environmentId: targetThread.environmentId,
+              threadId: targetThread.id,
+              guessed: route?.guessed ?? false,
+            },
+          }
         : {}),
     });
   }
 
   function choose(option: string) {
-    const next = draft.choice === option ? "" : option;
+    const next = choice === option ? "" : option;
     const kind = next ? kindOf(next) : null;
     if (kind === "edit" && original !== null) {
       write({ choice: next, editedText: draft.editedText ?? original });
@@ -462,12 +475,14 @@ export function DecisionCard({
 
   const since = item ? waitingSince(item) : null;
   const due = item ? reasonLabel(item.reason) : null;
-  const edit = answer.rewriting
-    ? {
-        value: draft.editedText ?? "",
-        onChange: (editedText: string) => write({ editedText }),
-      }
-    : undefined;
+  const edit =
+    answer.rewriting && original !== null
+      ? {
+          value: draft.editedText ?? "",
+          onChange: (editedText: string) => write({ editedText }),
+          disabled: sending,
+        }
+      : undefined;
 
   return (
     <article
@@ -733,165 +748,169 @@ export function DecisionCard({
           <div className="contents @2xl:sticky @2xl:top-4 @2xl:block @2xl:space-y-6 @2xl:self-start">
             <form
               aria-label={gt`Your answer`}
-              className="order-last -mx-5 -mb-5 space-y-2.5 border-t border-border bg-card px-5 py-4 @max-2xl:sticky @max-2xl:bottom-0 @2xl:m-0 @2xl:border-0 @2xl:p-0"
+              className="order-last -mx-5 -mb-5 border-t border-border bg-card px-5 py-4 @max-2xl:sticky @max-2xl:bottom-0 @2xl:m-0 @2xl:border-0 @2xl:p-0"
               onSubmit={(event) => {
                 event.preventDefault();
-                void submit();
+                once(submit);
               }}
               onKeyDown={(event) => {
                 if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
                   event.preventDefault();
-                  void submit();
+                  once(submit);
                 }
               }}
             >
-              {artifact?.type === "post" && !outdated && (
-                <p>
-                  <span className="text-muted-foreground">
-                    <T>Your yes covers</T>
-                  </span>{" "}
-                  {artifact.platforms.map((p) => PLATFORM_NAME[p]).join(gt` and `)}
-                </p>
-              )}
-              <div className="flex flex-wrap gap-2 @2xl:flex-col">
-                {choices.map((option) => {
-                  const kind = kindOf(option);
-                  const selected = draft.choice === option;
-                  return (
-                    <Button
-                      key={option}
-                      size="multiline"
-                      variant={selected ? "default" : "outline"}
-                      aria-pressed={selected}
-                      disabled={yesBlocked && (kind === "yes" || (kind === "other" && missingCopy))}
-                      className={`@2xl:w-full @2xl:justify-start `}
-                      onClick={() => choose(option)}
-                    >
-                      <span className="min-w-0 flex-1 text-left">
-                        {option}
-                        {isRecommended(option, summary) && (
-                          <span className="block text-xs font-normal text-success">
-                            <T>Recommended</T>
-                          </span>
-                        )}
-                      </span>
-                      {selected && <CheckIcon />}
-                    </Button>
-                  );
-                })}
-              </div>
+              <fieldset disabled={sending} className="min-w-0 space-y-2.5">
+                {artifact?.type === "post" && !outdated && (
+                  <p>
+                    <span className="text-muted-foreground">
+                      <T>Your yes covers</T>
+                    </span>{" "}
+                    {artifact.platforms.map((p) => PLATFORM_NAME[p]).join(gt` and `)}
+                  </p>
+                )}
+                <div className="flex flex-wrap gap-2 @2xl:flex-col">
+                  {choices.map((option) => {
+                    const kind = kindOf(option);
+                    const selected = choice === option;
+                    return (
+                      <Button
+                        key={option}
+                        size="multiline"
+                        variant={selected ? "default" : "outline"}
+                        aria-pressed={selected}
+                        disabled={
+                          yesBlocked && (kind === "yes" || (kind === "other" && missingCopy))
+                        }
+                        className="@2xl:w-full @2xl:justify-start"
+                        onClick={() => choose(option)}
+                      >
+                        <span className="min-w-0 flex-1 text-left">
+                          {option}
+                          {isRecommended(option, summary) && (
+                            <span className="block text-xs font-normal text-success">
+                              <T>Recommended</T>
+                            </span>
+                          )}
+                        </span>
+                        {selected && <CheckIcon />}
+                      </Button>
+                    );
+                  })}
+                </div>
 
-              {answer.canAskAgain && (
-                <div className="space-y-1.5 text-xs">
-                  {answer.rewriting && (
-                    <p className="text-muted-foreground">
-                      <T>Rewrite the text in the preview, or write below what should change.</T>
-                    </p>
-                  )}
-                  <label className="flex items-center gap-2">
+                {answer.canAskAgain && (
+                  <div className="space-y-1.5 text-xs">
+                    {edit && (
+                      <p className="text-muted-foreground">
+                        <T>Rewrite the text in the preview, or write below what should change.</T>
+                      </p>
+                    )}
+                    <label className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={draft.showAgain}
+                        onChange={(event) => write({ showAgain: event.target.checked })}
+                      />
+                      <T>Show me again before it goes out</T>
+                    </label>
+                    {answer.hasRewrite && (
+                      <button
+                        type="button"
+                        className="text-muted-foreground underline underline-offset-2 hover:text-foreground"
+                        onClick={() => write({ editedText: original })}
+                      >
+                        <T>Undo my changes to the text</T>
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                <QuoteNotes
+                  notes={draft.notes}
+                  space={space}
+                  onChange={(id, text) =>
+                    write({
+                      notes: draft.notes.map((note) => (note.id === id ? { ...note, text } : note)),
+                    })
+                  }
+                  onRemove={(id) => write({ notes: draft.notes.filter((note) => note.id !== id) })}
+                />
+
+                {draft.notes.length > 0 && !draft.comment && !generalOpen ? (
+                  <Button size="xs" variant="ghost-muted" onClick={() => setGeneralOpen(true)}>
+                    <T>Add a general comment</T>
+                  </Button>
+                ) : (
+                  <SpeechTextarea
+                    textareaRef={composerRef}
+                    environmentId={targetThread?.environmentId ?? space.project.environmentId}
+                    projectId={targetThread?.projectId ?? space.project.id}
+                    ownerKey={`decision-reply:${entry.groupKey}:${decision.id}`}
+                    label={gt`Your answer in your own words`}
+                    placeholder={
+                      chosen === "no"
+                        ? gt`Why not? It teaches the agents.`
+                        : chosen === "edit"
+                          ? gt`What should change?`
+                          : choice
+                            ? gt`Add a comment (optional)`
+                            : gt`Or answer in your own words`
+                    }
+                    rows={1}
+                    value={draft.comment}
+                    onChange={(comment) => write({ comment })}
+                    disabled={sending}
+                  />
+                )}
+
+                {chosen === "no" && (
+                  <label className="flex items-center gap-2 text-xs">
                     <input
                       type="checkbox"
-                      checked={draft.showAgain}
-                      onChange={(event) => write({ showAgain: event.target.checked })}
+                      checked={draft.never}
+                      onChange={(event) => write({ never: event.target.checked })}
                     />
-                    <T>Show me again before it goes out</T>
+                    <T>Don't suggest this kind of thing again</T>
                   </label>
-                  {answer.hasRewrite && (
-                    <button
-                      type="button"
-                      className="text-muted-foreground underline underline-offset-2 hover:text-foreground"
-                      onClick={() => write({ editedText: original })}
-                    >
-                      <T>Undo my changes to the text</T>
-                    </button>
-                  )}
-                </div>
-              )}
+                )}
 
-              <QuoteNotes
-                notes={draft.notes}
-                space={space}
-                onChange={(id, text) =>
-                  write({
-                    notes: draft.notes.map((note) => (note.id === id ? { ...note, text } : note)),
-                  })
-                }
-                onRemove={(id) => write({ notes: draft.notes.filter((note) => note.id !== id) })}
-              />
-
-              {draft.notes.length > 0 && !draft.comment && !generalOpen ? (
-                <Button size="xs" variant="ghost-muted" onClick={() => setGeneralOpen(true)}>
-                  <T>Add a general comment</T>
-                </Button>
-              ) : (
-                <SpeechTextarea
-                  textareaRef={composerRef}
-                  environmentId={targetThread?.environmentId ?? space.project.environmentId}
-                  projectId={targetThread?.projectId ?? space.project.id}
-                  ownerKey={`decision-reply:${entry.groupKey}:${decision.id}`}
-                  label={gt`Your answer in your own words`}
-                  placeholder={
-                    chosen === "no"
-                      ? gt`Why not? It teaches the agents.`
-                      : chosen === "edit"
-                        ? gt`What should change?`
-                        : draft.choice
-                          ? gt`Add a comment (optional)`
-                          : gt`Or answer in your own words`
-                  }
-                  rows={1}
-                  value={draft.comment}
-                  onChange={(comment) => write({ comment })}
-                  disabled={draft.status === "sending"}
+                <ActingAs
+                  members={boardMembers}
+                  value={actor}
+                  onChange={(member) => {
+                    setActor(member);
+                    saveActor(entry.groupKey, member);
+                  }}
                 />
-              )}
 
-              {chosen === "no" && (
-                <label className="flex items-center gap-2 text-xs">
-                  <input
-                    type="checkbox"
-                    checked={draft.never}
-                    onChange={(event) => write({ never: event.target.checked })}
-                  />
-                  <T>Don't suggest this kind of thing again</T>
-                </label>
-              )}
-
-              <ActingAs
-                members={boardMembers}
-                value={actor}
-                onChange={(member) => {
-                  setActor(member);
-                  saveActor(entry.groupKey, member);
-                }}
-              />
-
-              <Button
-                type="submit"
-                className="w-full"
-                variant={sendDisabled ? "outline" : "default"}
-                disabled={sendDisabled}
-              >
-                <SendIcon />
-                <span className="truncate">
-                  {answer.again && !answer.needsWords
-                    ? gt`Send changes, then show me again`
-                    : answer.hasRewrite
-                      ? gt`Send my version`
-                      : answer.onlyRemarks
-                        ? gt`Send comments, no yes yet`
-                        : draft.choice && !answer.needsWords
-                          ? gt`Send “${{ choice: draft.choice }}”`
-                          : gt`Send`}
-                </span>
-              </Button>
-              {!targetThread ? (
-                <p className={muted}>
-                  <T>This company has no conversation to send it to yet.</T>
-                </p>
-              ) : (
-                <SendState status={canSend ? draft.status : "readonly"} />
-              )}
+                <Button
+                  type="submit"
+                  className="w-full"
+                  variant={sendDisabled ? "outline" : "default"}
+                  disabled={sendDisabled}
+                >
+                  <SendIcon />
+                  <span className="truncate">
+                    {answer.again && !answer.needsWords
+                      ? gt`Send changes, then show me again`
+                      : answer.hasRewrite
+                        ? gt`Send my version`
+                        : answer.onlyRemarks
+                          ? gt`Send comments, no yes yet`
+                          : choice && !answer.needsWords
+                            ? gt`Send “${{ choice }}”`
+                            : gt`Send`}
+                  </span>
+                </Button>
+                {!targetThread ? (
+                  <p className={muted}>
+                    <T>This company has no conversation to send it to yet.</T>
+                  </p>
+                ) : (
+                  <SendState status={canSend ? draft.status : "readonly"} />
+                )}
+              </fieldset>
             </form>
 
             <div className="space-y-3">

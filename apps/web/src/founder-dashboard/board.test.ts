@@ -66,6 +66,9 @@ describe("the board's own reading", () => {
         owner: "agents",
       },
     ]);
+    expect(parseBlockers("1. **Page:** no logo. Unblocks: your yes.")).toMatchObject([
+      { title: "Page", detail: "No logo.", unblocks: "Your yes.", owner: "you" },
+    ]);
     expect(parseBlockers("Cash is short.")).toBeNull();
     expect(parseBlockers("1. No bold lead here.")).toBeNull();
   });
@@ -73,7 +76,9 @@ describe("the board's own reading", () => {
   it("places plan dates in the nearest year and counts whole days", () => {
     expect(new Date(planDate("5 Jan", now)!).getFullYear()).toBe(2027);
     expect(new Date(planDate("29 Dec", now)!).getFullYear()).toBe(2026);
-    expect(planDate("soon", now)).toBeNull();
+    for (const other of ["soon", "20 decisions", "3 marketing texts", "2027 jan", "2026-13-45"]) {
+      expect(planDate(other, now)).toBeNull();
+    }
     expect(dayOffset(planDate("24 Dec", now)!, now)).toBe(1);
   });
 
@@ -118,11 +123,33 @@ describe("the board's own reading", () => {
     ]);
   });
 
+  it("keeps an exception with its rule, and reads plain bullets too", () => {
+    expect(
+      ruleItems("Emails (to customers; never to the press); and payments").map((r) => r.title),
+    ).toEqual(["Emails", "Payments"]);
+    expect(ruleItems("Only these:\n- Guides\n- Fixes").map((r) => r.title)).toEqual([
+      "Guides",
+      "Fixes",
+    ]);
+  });
+
+  it("reads a numbered or negated choice for what it says", () => {
+    expect(
+      ["1: Ja", "2: Ret tekst", "3: Nej", "Do not approve", "Ikke godkend"].map(choiceKind),
+    ).toEqual(["yes", "edit", "no", "no", "no"]);
+  });
+
   it("finds the question an agent ended on", () => {
     expect(lastQuestion("It works. **Should I open it to everyone?** I recommend yes.")).toBe(
       "Should I open it to everyone?",
     );
     expect(lastQuestion("Done and closed.")).toBeNull();
+    expect(lastQuestion("Ready.\n\n## May I publish it today?")).toBe("May I publish it today?");
+    expect(lastQuestion("## Release\nShould I release 0.1.69 now?\n- Yes\n- No")).toBe(
+      "Should I release 0.1.69 now?",
+    );
+    expect(lastQuestion("Two ways:\n1. Wait?\n2. **Go on?**")).toBe("Go on?");
+    expect(lastQuestion("> Er den klar?\n\nYes, it is live.")).toBeNull();
   });
 
   it("counts only a clear yes as an unchanged approval", () => {
@@ -180,6 +207,15 @@ describe("the board's own reading", () => {
       );
       expect(read({ ...again, notes: [note] }).text).toContain("Show me the new version");
       expect(read(again).needsWords).toBe(true);
+    });
+
+    it("never approves an emptied text, and says one thing when he wants to see it again", () => {
+      const emptied = read({ choice: "Godkendt", editedText: "  " });
+      expect(emptied.hasRewrite).toBe(false);
+      expect(emptied.text).not.toContain("my wording");
+      const again = read({ choice: "Godkendt", editedText: "Ny tekst", showAgain: true });
+      expect(again.text).not.toContain("Godkendt");
+      expect(again.text).toContain("show me the finished version before it goes out");
     });
 
     it("sends remarks on quoted words without a yes", () => {

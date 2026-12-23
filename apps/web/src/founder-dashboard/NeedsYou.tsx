@@ -17,7 +17,7 @@ import {
 } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
 import { ArrowLeftIcon, CheckIcon } from "lucide-react";
-import { useEffect, useEffectEvent, useState } from "react";
+import { useEffect, useEffectEvent, useState, type ComponentProps } from "react";
 import { ChildApproval } from "~/components/chat/ChildThreadApprovals";
 import { Button } from "~/components/ui/button";
 import { Textarea } from "~/components/ui/textarea";
@@ -49,7 +49,9 @@ import {
   ThreadReply,
   ThreadReport,
   useDuration,
+  useOneAtATime,
   Visual,
+  type SendStatus,
   type Thread,
 } from "./shared";
 
@@ -65,6 +67,7 @@ function Question({
   const gt = useGT();
   const canSend = useEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope);
   const respond = useOrchestrationCommand(threadEnvironment.respondToUserInput);
+  const once = useOneAtATime();
   const [drafts, setDrafts] = useState<Record<string, PendingUserInputDraftAnswer>>(() =>
     seedUserInputDraftAnswers(request.questions, {}),
   );
@@ -152,7 +155,7 @@ function Question({
         <Button
           size="sm"
           disabled={disabled || !questionCommand(threadRef, request, drafts)}
-          onClick={() => void submit(drafts)}
+          onClick={() => once(() => submit(drafts))}
         >
           {status === "sent" ? gt`Sent` : gt`Send answer`}
         </Button>
@@ -168,18 +171,20 @@ function Question({
 
 const panel = "min-w-0 space-y-4 rounded-xl border border-border bg-card p-5 wrap-anywhere";
 
+type ReplyDraft = Pick<
+  ComponentProps<typeof ThreadReply>,
+  "draft" | "onDraft" | "status" | "onStatus"
+>;
+
 /** An agent that stopped mid-work and asks him something in its own conversation. */
 function ThreadCard({
   thread,
   space,
-  draft,
-  onDraft,
+  ...reply
 }: {
   thread: Thread;
   space: Workspace;
-  draft: string;
-  onDraft: (text: string) => void;
-}) {
+} & ReplyDraft) {
   const ref = scopeThreadRef(thread.environmentId, thread.id);
   const requests = useAtomValue(environmentThreadDetails.pendingRequestsAtom(ref));
   const live = useThreadStatus(ref) === "live";
@@ -222,7 +227,7 @@ function ThreadCard({
           {(requests.approvals.length > 0 ||
             requests.userInputs.some((request) =>
               request.questions.every((q) => q.allowCustomAnswer === false),
-            )) && <ThreadReply thread={thread} draft={draft} onDraft={onDraft} />}
+            )) && <ThreadReply thread={thread} {...reply} />}
         </>
       )}
     </article>
@@ -234,15 +239,12 @@ function OpenTurnCard({
   thread,
   space,
   now,
-  draft,
-  onDraft,
+  ...reply
 }: {
   thread: Thread;
   space: Workspace;
   now: number;
-  draft: string;
-  onDraft: (text: string) => void;
-}) {
+} & ReplyDraft) {
   const gt = useGT();
   const duration = useDuration();
   const settle = useOrchestrationCommand(threadEnvironment.settle);
@@ -262,7 +264,7 @@ function OpenTurnCard({
         <ThreadReport thread={thread} />
       </div>
       <div className="space-y-3 border-t border-border pt-4">
-        <ThreadReply thread={thread} direct draft={draft} onDraft={onDraft} />
+        <ThreadReply thread={thread} direct {...reply} />
         <button
           type="button"
           className="text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
@@ -285,15 +287,12 @@ function FileCard({
   item,
   space,
   thread,
-  draft,
-  onDraft,
+  ...reply
 }: {
   item: Pending;
   space: Workspace;
   thread: Thread | undefined;
-  draft: string;
-  onDraft: (text: string) => void;
-}) {
+} & ReplyDraft) {
   return (
     <article className={panel}>
       <header className="flex items-start justify-between gap-3">
@@ -320,8 +319,7 @@ function FileCard({
           thread={thread}
           context={item.ref + (item.version ? " v" + item.version : "")}
           choices={item.choices}
-          draft={draft}
-          onDraft={onDraft}
+          {...reply}
         />
       ) : (
         <p className={muted}>
@@ -413,6 +411,18 @@ export function NeedsYou({
   const held = queue.prepared.find((entry) => `${entry.groupKey}:${entry.decision.id}` === reading);
   const planOf = new Map(plans.map((plan) => [plan.groupKey, plan] as const));
   const elsewhere = asksElsewhere(plans);
+  // A question he cannot see must never look like no question.
+  const unreadable = plans.flatMap((plan) =>
+    [
+      ...new Set(
+        plan.members.flatMap((member) =>
+          (member.files?.errors ?? []).filter((path) =>
+            /^(?:decisions|board\/pending)\b/.test(path),
+          ),
+        ),
+      ),
+    ].map((path) => ({ path, groupKey: plan.groupKey })),
+  );
 
   function move(step: 1 | -1) {
     const next = items[index + step];
@@ -423,7 +433,7 @@ export function NeedsYou({
   }
 
   // Every question opens at its beginning, or he could approve a text without seeing its top.
-  const shown = chat ? selected : held ? reading : (active?.key ?? null);
+  const shown = held ? reading : chat ? selected : (active?.key ?? null);
   const start = useEffectEvent(onShown);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scroll position is DOM state outside React
   useEffect(() => {
@@ -449,9 +459,22 @@ export function NeedsYou({
     return () => window.removeEventListener("keydown", listener);
   }, []);
 
+  // Until he picks one, the page shows the first. Once he writes, a new arrival must not replace it.
+  const stayHere = () => {
+    if (selected === null && active) onSelect(active.key);
+  };
   const textDraft = (key: string) => ({
     draft: answers[key]?.comment ?? "",
-    onDraft: (comment: string) => onAnswer(key, { comment }),
+    // Typing after a confirmed send starts afresh. A warning stays until the next send.
+    onDraft: (comment: string) => {
+      onAnswer(key, {
+        comment,
+        ...(comment && answers[key]?.status === "sent" ? { status: "idle" as const } : {}),
+      });
+      if (comment) stayHere();
+    },
+    status: answers[key]?.status ?? "idle",
+    onStatus: (status: SendStatus) => onAnswer(key, { status }),
   });
   const shared = (entry: MergedDecisionEntry<Workspace>, key: string) => ({
     entry,
@@ -463,7 +486,11 @@ export function NeedsYou({
     backgroundOpen: background,
     onBackground: setBackground,
     draft: answers[key] ?? EMPTY_ANSWER,
-    onDraft: (change: Partial<AnswerDraft>) => onAnswer(key, change),
+    onDraft: (change: Partial<AnswerDraft>) => {
+      onAnswer(key, change);
+      // A status arrives when a send ends, and he may be somewhere else by then.
+      if (!change.status) stayHere();
+    },
   });
 
   const open = selected !== null || held !== undefined;
@@ -565,6 +592,7 @@ export function NeedsYou({
 
         {(queue.prepared.length > 0 ||
           queue.broken.length > 0 ||
+          unreadable.length > 0 ||
           elsewhere.length > 0 ||
           idle.length > 0) && (
           <div className="space-y-2 border-t border-border pt-4 text-xs text-muted-foreground">
@@ -577,7 +605,7 @@ export function NeedsYou({
                   <button
                     key={idleKey(thread)}
                     type="button"
-                    aria-current={selected === idleKey(thread) ? "true" : undefined}
+                    aria-current={!held && selected === idleKey(thread) ? "true" : undefined}
                     className="block w-full py-1 text-left leading-snug hover:text-foreground aria-current:text-foreground"
                     onClick={() => {
                       setReading(null);
@@ -609,21 +637,25 @@ export function NeedsYou({
                 </ul>
               </details>
             )}
-            {queue.broken.map((entry) => (
-              <p key={`${entry.groupKey}:${entry.decision.id}`}>
-                <T>One question could not be read:</T> {entry.decision.id}.{" "}
+            {[
+              ...queue.broken.map(({ groupKey, decision, conflict }) => ({
+                groupKey,
+                path: decision.path,
+                ask: conflict
+                  ? gt`This question differs between two machines. Bring them back in line.`
+                  : gt`The board cannot read this file. Repair it.`,
+              })),
+              ...unreadable.map((file) => ({
+                ...file,
+                ask: gt`The board cannot read this file. Repair it.`,
+              })),
+            ].map(({ groupKey, path, ask }) => (
+              <p key={`${groupKey}:${path}`}>
+                <T>One question could not be read:</T> {path.replace(/^.*\/|\.\w+$/g, "")}.{" "}
                 <button
                   type="button"
                   className="underline underline-offset-2 hover:text-foreground"
-                  onClick={() =>
-                    comment({
-                      about: entry.decision.path,
-                      groupKey: entry.groupKey,
-                      text: entry.conflict
-                        ? gt`This question differs between two machines. Bring them back in line.`
-                        : gt`The board cannot read this file. Repair it.`,
-                    })
-                  }
+                  onClick={() => comment({ about: path, groupKey, text: ask })}
                 >
                   <T>Ask the agents to repair it</T>
                 </button>
@@ -651,18 +683,18 @@ export function NeedsYou({
           <ArrowLeftIcon />
           <T>All requests</T>
         </Button>
-        {chat ? (
+        {held ? (
+          <DecisionCard
+            key={`held:${held.decision.id}`}
+            {...shared(held, `held:${held.decision.id}`)}
+          />
+        ) : chat ? (
           <OpenTurnCard
             key={idleKey(chat.thread)}
             thread={chat.thread}
             space={chat.space}
             now={now}
             {...textDraft(idleKey(chat.thread))}
-          />
-        ) : held ? (
-          <DecisionCard
-            key={`held:${held.decision.id}`}
-            {...shared(held, `held:${held.decision.id}`)}
           />
         ) : active?.kind === "decision" ? (
           <DecisionCard

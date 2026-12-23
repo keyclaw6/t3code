@@ -31,6 +31,7 @@ const LIGHT_PREVIEW_STYLE = {
 export interface CopyEdit {
   readonly value: string;
   readonly onChange: (next: string) => void;
+  readonly disabled: boolean;
 }
 
 /** The part of a hashed copy section he may rewrite in the preview: never the mail headers. */
@@ -63,6 +64,7 @@ function Copy({ text, edit }: { text: string; edit?: CopyEdit | undefined }) {
         aria-label={gt`Edit the text`}
         className="-mx-2 block w-[calc(100%+1rem)] resize-none bg-muted px-2 py-1 text-sm leading-relaxed text-foreground field-sizing-content outline-2 outline-primary"
         value={edit.value}
+        disabled={edit.disabled}
         onChange={(event) => edit.onChange(event.target.value)}
       />
     );
