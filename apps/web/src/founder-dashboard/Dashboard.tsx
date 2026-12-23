@@ -295,7 +295,7 @@ export default function Dashboard() {
   const spaces = allSpaces.filter(mine);
   const decisions = allDecisions.filter(mine);
   // One queue feeds every count, so the switcher, the tab and the pages always agree.
-  const queueFor = (spaces: Workspace[], decisions: typeof allDecisions, singleCompany: boolean) =>
+  const queueFor = (spaces: Workspace[], decisions: typeof allDecisions) =>
     buildAttentionQueue({
       spaces,
       decisions,
@@ -306,10 +306,9 @@ export default function Dashboard() {
       snoozes,
       sentReceipts,
       now,
-      singleCompany,
     });
-  const globalQueue = queueFor(allSpaces, allDecisions, false);
-  const queue = focused ? queueFor(spaces, decisions, true) : globalQueue;
+  const globalQueue = queueFor(allSpaces, allDecisions);
+  const queue = focused ? queueFor(spaces, decisions) : globalQueue;
   const plans = mergeCompanyPlans(spaces);
   // Company is about one company, so it only exists once one is picked.
   const current: View = view === "company" && !focused ? "overview" : view;

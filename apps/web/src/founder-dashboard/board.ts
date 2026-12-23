@@ -195,6 +195,11 @@ export function choiceKind(choice: string): ChoiceKind {
   return /\b(?:not|ikke|don't)\b/i.test(words) ? "no" : "yes";
 }
 
+/** A choice without the agents' own mark, which the button shows in its own way. */
+export function choiceLabel(choice: string): string {
+  return choice.replace(/\s*\((?:anbefalet|recommended)\)/i, "");
+}
+
 /** Whether the question marks this choice as the agents' advice, on the button or in its table. */
 export function isRecommended(choice: string, question: string): boolean {
   const mark = /\((?:anbefalet|recommended)\)/i;

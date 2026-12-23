@@ -663,7 +663,14 @@ describe("v2 decisions, live timers, blob receipts & provenance merge", () => {
       use: { env: "asus" },
     });
 
-    // Dirty or ahead divergence MUST surface as conflict (never silently pick one!)
+    // Loose files, or both machines behind, never hide a question: the newest shared version speaks.
+    const loose = mergeDecisionCopies([
+      { env: "asus", text: "v1", vcs: { ...cleanBehind, dirty: true, behind: 6 }, meta: "asus" },
+      { env: "omarchy", text: "v2", vcs: { ...cleanBehind, dirty: true }, meta: "omarchy" },
+    ]);
+    expect(loose).toMatchObject({ kind: "one", use: { env: "omarchy" } });
+
+    // What only one machine has cannot be put in order, so it is a conflict, never a silent pick.
     const conflict = mergeDecisionCopies([
       { env: "asus", text: "v2", vcs: cleanCurrent, meta: "asus" },
       { env: "omarchy", text: "v1-edit", vcs: dirtyAhead, meta: "omarchy" },
@@ -1326,7 +1333,6 @@ describe("v2 decisions, live timers, blob receipts & provenance merge", () => {
       snoozes: {},
       sentReceipts: {},
       now,
-      singleCompany: true,
     });
 
     // An agent calling its own post urgent changes nothing; only a real date does.
@@ -1344,7 +1350,7 @@ describe("v2 decisions, live timers, blob receipts & provenance merge", () => {
       "do:d-errand",
     ]);
 
-    // In All view (singleCompany: false), priority does NOT cross-company rank -> oldest readyAt wins
+    // Side by side with other companies, the plan still decides before age.
     const queueAll = buildAttentionQueue({
       spaces: [],
       decisions: [blockerP2, blockerP1],
@@ -1355,11 +1361,10 @@ describe("v2 decisions, live timers, blob receipts & provenance merge", () => {
       snoozes: {},
       sentReceipts: {},
       now,
-      singleCompany: false,
     });
     expect(queueAll.items.map((i) => (i.kind === "decision" ? i.entry.decision.id : ""))).toEqual([
-      "d-block-p2",
       "d-block-p1",
+      "d-block-p2",
     ]);
 
     // What he hid or answered comes back when its time is up, also while the board stays open.
@@ -1375,7 +1380,6 @@ describe("v2 decisions, live timers, blob receipts & provenance merge", () => {
         snoozes: { [key]: now + 60_000 },
         sentReceipts: {},
         now: at,
-        singleCompany: true,
       }).items.length;
     expect([later(now), later(now + 120_000)]).toEqual([0, 1]);
   });

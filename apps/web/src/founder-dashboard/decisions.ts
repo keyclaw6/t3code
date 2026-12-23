@@ -1453,29 +1453,29 @@ export function evaluateLiveTimer(
   return { kind: "eligible_armed", publishAt: publishMs, lane, task };
 }
 
-function isCurrentCheckout(vcs: CheckoutVcsFacts | null): boolean {
-  return Boolean(vcs && vcs.onDefault && !vcs.dirty && vcs.ahead === 0 && vcs.behind === 0);
+/**
+ * How far a checkout trails the shared main branch, or null when it says something of its own: another
+ * branch, or commits nobody else has. Loose files on a machine do not count: every machine has some.
+ */
+function commitsMissing(vcs: CheckoutVcsFacts | null): number | null {
+  return vcs?.onDefault && vcs.ahead === 0 ? vcs.behind : null;
 }
 
-function isProvablyOlderCheckout(vcs: CheckoutVcsFacts | null): boolean {
-  return Boolean(vcs && vcs.onDefault && !vcs.dirty && vcs.ahead === 0 && vcs.behind > 0);
-}
-
+/** The newest shared version speaks. Versions that cannot be put in order are a conflict. */
 export function mergeDecisionCopies<TMeta>(
   copies: readonly DecisionSourceCopy<TMeta>[],
 ): MergedDecisionCopies<TMeta> {
-  const uniqueTexts = new Set(copies.map((c) => c.text));
-  if (uniqueTexts.size === 1) {
-    const preferred = copies.find((c) => isCurrentCheckout(c.vcs)) ?? copies[0]!;
-    return { kind: "one", use: preferred };
-  }
-  const live = copies.filter((c) => !isProvablyOlderCheckout(c.vcs));
-  const liveTexts = new Set(live.map((c) => c.text));
-  if (liveTexts.size === 1 && live.some((c) => isCurrentCheckout(c.vcs))) {
-    const use = live.find((c) => isCurrentCheckout(c.vcs))!;
-    return { kind: "one", use };
-  }
-  return { kind: "conflict", copies: [...copies] };
+  const shared = copies.flatMap((copy) => {
+    const missing = commitsMissing(copy.vcs);
+    return missing === null ? [] : [{ copy, missing }];
+  });
+  const least = Math.min(...shared.map((s) => s.missing));
+  const newest = shared.filter((s) => s.missing === least).map((s) => s.copy);
+  const own = copies.filter((copy) => commitsMissing(copy.vcs) === null);
+  const texts = new Set([...newest, ...own].map((copy) => copy.text));
+  return texts.size === 1
+    ? { kind: "one", use: newest[0] ?? own[0]! }
+    : { kind: "conflict", copies: [...copies] };
 }
 
 export function parseNonGoals(contents: string): NonGoalEntry[] {

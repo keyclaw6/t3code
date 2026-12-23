@@ -3,6 +3,7 @@ import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 import {
   buildPast,
+  choiceLabel,
   choiceKind,
   dayOffset,
   EMPTY_ANSWER,
@@ -262,6 +263,7 @@ describe("the board's own reading", () => {
     expect(isRecommended("1: Two-step login", table)).toBe(true);
     expect(isRecommended("2: Our server", table)).toBe(false);
     expect(isRecommended("Yes (recommended)", "")).toBe(true);
+    expect(choiceLabel("1: Ja, send (anbefalet)")).toBe("1: Ja, send");
   });
 });
 
@@ -326,7 +328,6 @@ describe("whose turn it is, and what happened", () => {
       snoozes: {},
       sentReceipts: {},
       now,
-      singleCompany: true,
     });
 
   it("finds conversations left open with him, not settled, standing, working or helper ones", () => {
@@ -426,7 +427,6 @@ describe("whose turn it is, and what happened", () => {
         snoozes: {},
         sentReceipts: {},
         now,
-        singleCompany: true,
       }).items;
     expect(items(null)).toEqual([]);
     expect(items("Should I open it?")).toMatchObject([

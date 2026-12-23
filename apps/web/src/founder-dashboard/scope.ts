@@ -908,7 +908,6 @@ export function buildAttentionQueue<
   readonly snoozes: Readonly<Record<string, number>>;
   readonly sentReceipts: Readonly<Record<string, number>>;
   readonly now: number;
-  readonly singleCompany: boolean;
 }) {
   const items: AttentionItem<TSpace>[] = [];
   const prepared: MergedDecisionEntry<TSpace>[] = [];
@@ -1094,12 +1093,10 @@ export function buildAttentionQueue<
     const aDl = a.deadlineMs ?? Number.MAX_SAFE_INTEGER;
     const bDl = b.deadlineMs ?? Number.MAX_SAFE_INTEGER;
     if (aDl !== bDl) return aDl - bDl;
-    // Plan priority tie-breaker ONLY inside single-company view
-    if (input.singleCompany) {
-      const aPri = a.priority ?? Number.MAX_SAFE_INTEGER;
-      const bPri = b.priority ?? Number.MAX_SAFE_INTEGER;
-      if (aPri !== bPri) return aPri - bPri;
-    }
+    // What a company's own plan ranks first, also side by side: age says little about importance.
+    const aPri = a.priority ?? Number.MAX_SAFE_INTEGER;
+    const bPri = b.priority ?? Number.MAX_SAFE_INTEGER;
+    if (aPri !== bPri) return aPri - bPri;
     const byHeld = holdsBack(b) - holdsBack(a);
     if (byHeld !== 0) return byHeld;
     // Oldest waiting first, then stable key

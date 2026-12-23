@@ -29,6 +29,7 @@ import { useAtomCommand } from "~/state/use-atom-command";
 import {
   choiceKind,
   errandSteps,
+  choiceLabel,
   isRecommended,
   readAnswer,
   type AnswerDraft,
@@ -787,7 +788,7 @@ export function DecisionCard({
                         onClick={() => choose(option)}
                       >
                         <span className="min-w-0 flex-1 text-left">
-                          {option}
+                          {choiceLabel(option)}
                           {isRecommended(option, summary) && (
                             <span className="block text-xs font-normal text-success">
                               <T>Recommended</T>
@@ -902,7 +903,7 @@ export function DecisionCard({
                         : answer.onlyRemarks
                           ? gt`Send comments, no yes yet`
                           : choice && !answer.needsWords
-                            ? gt`Send “${{ choice }}”`
+                            ? gt`Send “${{ choice: choiceLabel(choice) }}”`
                             : gt`Send`}
                   </span>
                 </Button>
