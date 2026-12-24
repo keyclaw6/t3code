@@ -4,15 +4,17 @@ import { useState, type ReactNode } from "react";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import {
+  besidesPictures,
   bunch,
   dayOffset,
   findVisual,
   numbersBesidesGoals,
+  findPictures,
   firstProse,
   parseBlockers,
   planDate,
-  sharesSubject,
   type Blocker,
+  type DrawnPicture,
   type PastDay,
   type PastEntry,
 } from "./board";
@@ -20,6 +22,7 @@ import type { Workspace } from "./Dashboard";
 import { parseThreeHorizonPlan } from "./decisions";
 import { CommentButton } from "./Feedback";
 import { groupByNeed, ItemFacts, ItemMark, itemTitle, splitFirst, useNeedKinds } from "./needs";
+import { MoverBadge, PictureView } from "./Pictures";
 import { parseAuthority } from "./records";
 import { selectActiveJobs, type AttentionItem, type CompanyPlanSummary } from "./scope";
 import { clockTime, FounderMarkdown, muted, useDayLabel, useDuration, type Thread } from "./shared";
@@ -38,6 +41,9 @@ export function readPlan(plan: Plan, now: number) {
     updated: horizon.updated ? planDate(horizon.updated, now) : null,
     direction: firstProse(horizon.direction ?? (planUrl ? "" : plan.vision), 220),
     goals: findVisual(horizon.twoMonth, "bars"),
+    pictures: findPictures(horizon.pulse),
+    notes: besidesPictures(horizon.pulse),
+    allNumbers: findVisual(horizon.pulse, "kpi")?.rows ?? [],
     numbers: numbersBesidesGoals(
       findVisual(horizon.pulse, "kpi"),
       findVisual(horizon.twoMonth, "bars"),
@@ -54,7 +60,7 @@ export type PlanFacts = ReturnType<typeof readPlan>;
 
 /** Something achieved, told in words he can use. A bare agent run says only that one ran. */
 function isAchievement(entry: Entry): boolean {
-  return entry.kind === "result" || entry.kind === "out";
+  return !entry.counted && (entry.kind === "result" || entry.kind === "out");
 }
 
 export function Section({
@@ -155,7 +161,7 @@ function StartHere({
                     {label}
                   </span>
                   <span className="flex min-w-0 flex-1 items-start gap-2.5">
-                    <ItemMark item={item} />
+                    <ItemMark item={item} onlyOwn />
                     <span className="line-clamp-3 min-w-0 flex-1 text-base leading-snug font-semibold">
                       {itemTitle(item)}
                     </span>
@@ -215,6 +221,8 @@ export function ElsewhereLink({ plan, url }: ReturnType<typeof asksElsewhere>[nu
 }
 
 function Numbers({ facts, compact = false }: { facts: PlanFacts; compact?: boolean }) {
+  // A number a goal already shows is left out only where that goal is on the page.
+  const rows = compact && facts.pictures.length > 0 ? facts.allNumbers : facts.numbers;
   return (
     <dl
       className={
@@ -223,9 +231,10 @@ function Numbers({ facts, compact = false }: { facts: PlanFacts; compact?: boole
           : "grid grid-cols-2 gap-x-10 gap-y-4 @3xl:auto-cols-fr @3xl:grid-flow-col"
       }
     >
-      {facts.numbers.slice(0, compact ? 3 : undefined).map((row) => (
-        <div key={row.label} className="min-w-0">
-          <dt className={muted}>{row.label}</dt>
+      {rows.slice(0, compact ? 3 : undefined).map((row) => (
+        // Three shared rows, so a label over two lines does not push its own figure down.
+        <div key={row.label} className="row-span-3 grid min-w-0 grid-rows-subgrid gap-y-0">
+          <dt className={`self-end ${muted}`}>{row.label}</dt>
           <dd className={`font-semibold tabular-nums ${compact ? "text-lg" : "text-2xl"}`}>
             {row.value}
           </dd>
@@ -246,10 +255,16 @@ function Goals({ facts, compact = false }: { facts: PlanFacts; compact?: boolean
             <div className="flex items-baseline justify-between gap-3">
               <span>{row.label}</span>
               <span className="tabular-nums">
+                {/* A count without a goal is only itself: the longest bar is not a target. */}
                 <span className={compact ? "font-semibold" : "text-base font-semibold"}>
-                  {row.value}
+                  {facts.goals?.mode === "ratio" ? row.value : row.display}
                 </span>
-                <span className="text-muted-foreground"> / {row.max}</span>
+                {facts.goals?.mode === "ratio" && (
+                  <span className="text-muted-foreground">
+                    {" "}
+                    / {[row.max, row.unit].filter(Boolean).join(" ")}
+                  </span>
+                )}
               </span>
             </div>
             <div
@@ -269,33 +284,37 @@ function Goals({ facts, compact = false }: { facts: PlanFacts; compact?: boolean
   );
 }
 
+/** A drawing of where the company stands, under the sentence that says what it shows. */
+function Drawn({ drawn, compact = false }: { drawn: DrawnPicture; compact?: boolean }) {
+  return (
+    <div className="min-w-0 space-y-2.5">
+      {drawn.says && (
+        <p
+          className={`leading-snug font-semibold ${compact ? "" : "flex min-h-7 items-center text-base"}`}
+        >
+          {drawn.says}
+        </p>
+      )}
+      <PictureView picture={drawn.picture} compact={compact} />
+    </div>
+  );
+}
+
 function BlockerRow({
   blocker,
-  groupKey,
+  plan,
   items,
   onOpenItem,
 }: {
   blocker: Blocker;
-  groupKey: string;
+  plan: Plan;
   items: readonly Item[];
   onOpenItem: (key: string) => void;
 }) {
-  const gt = useGT();
-  // The plan says when its answer is on this board. Only the board knows which questions are left.
-  const askedHere = /\bneeds you\b/i.test(blocker.unblocks ?? "");
-  const related = items.filter((item) =>
-    sharesSubject(
-      blocker,
-      [
-        itemTitle(item),
-        ...(item.kind === "decision" && item.entry.decision.artifact?.type === "post"
-          ? item.entry.decision.artifact.platforms
-          : []),
-      ].join(" "),
-      item.companyName,
-    ),
+  // Answered means gone from the list, whatever the plan still says until it is written again.
+  const question = items.find(
+    (item) => item.kind === "decision" && item.entry.decision.id === blocker.question,
   );
-  const first = related[0] ?? items[0];
   const [open, setOpen] = useState(false);
   return (
     <li className="border-t border-border/70 first:border-t-0" data-about={blocker.title}>
@@ -306,15 +325,13 @@ function BlockerRow({
         className="flex w-full items-start gap-3 py-2.5 text-left"
       >
         <span className="w-14 shrink-0 pt-px">
-          <Badge variant={blocker.owner === "you" ? "warning" : "secondary"}>
-            {blocker.owner === "you" ? (
-              <T>You</T>
-            ) : blocker.owner === "others" ? (
-              <T>Others</T>
-            ) : (
-              <T>Agents</T>
-            )}
-          </Badge>
+          {blocker.owner === "hold" ? (
+            <Badge variant="secondary">
+              <T>On hold</T>
+            </Badge>
+          ) : (
+            <MoverBadge mover={blocker.owner} />
+          )}
         </span>
         <span className="min-w-0 flex-1 leading-snug">{blocker.title}</span>
         <ChevronDownIcon
@@ -324,7 +341,11 @@ function BlockerRow({
       </button>
       {open && (
         <div className="space-y-2 pb-3 pl-17 text-muted-foreground">
-          <p>{blocker.detail}</p>
+          <FounderMarkdown
+            text={blocker.detail}
+            project={plan.primarySpace?.project}
+            documentPath="lead/PLAN.md"
+          />
           {blocker.unblocks && (
             <p>
               <span className="text-foreground">
@@ -333,20 +354,17 @@ function BlockerRow({
               {blocker.unblocks}
             </p>
           )}
-          {askedHere && first ? (
-            <Button size="sm" variant="outline" onClick={() => onOpenItem(first.key)}>
-              {related.length === 0
-                ? gt`Open Needs you`
-                : related.length === 1
-                  ? gt`Go to the question`
-                  : gt`Go to the ${{ n: related.length }} questions`}
+          {question ? (
+            <Button size="sm" variant="outline" onClick={() => onOpenItem(question.key)}>
+              <T>Go to the question</T>
+              <ArrowRightIcon />
             </Button>
-          ) : askedHere ? (
+          ) : blocker.question ? (
             <p className="text-foreground">
-              <T>You have answered everything here. The agents take it on.</T>
+              <T>You have answered it. The agents take it on.</T>
             </p>
           ) : (
-            <CommentButton about={blocker.title} groupKey={groupKey}>
+            <CommentButton about={blocker.title} groupKey={plan.groupKey}>
               <T>Write to the agents about this</T>
             </CommentButton>
           )}
@@ -376,9 +394,20 @@ function Steps({ steps, now }: { steps: PlanFacts["steps"]; now: number }) {
               {step.at === null ? step.date : dayLabel(step.at)}
             </span>
             <span className="min-w-0 flex-1 leading-snug">
-              {step.event}
-              {step.status === "done" && (
-                <CheckIcon className="ml-1.5 inline size-3.5 text-success" aria-label={gt`Done`} />
+              {step.status === "done" ? (
+                // The mark stays with the last word, never alone on a line of its own.
+                <>
+                  {step.event.slice(0, step.event.lastIndexOf(" ") + 1)}
+                  <span className="whitespace-nowrap">
+                    {step.event.slice(step.event.lastIndexOf(" ") + 1)}
+                    <CheckIcon
+                      className="ml-1.5 inline size-3.5 text-success"
+                      aria-label={gt`Done`}
+                    />
+                  </span>
+                </>
+              ) : (
+                step.event
               )}
               {step.status === "blocked" && (
                 <span className="text-warning">
@@ -427,11 +456,14 @@ function CompanyOverview({
   const { groupKey } = plan;
   const obstacles = facts.horizon.bottlenecks?.trim();
   const recent = past.flatMap((day) => bunch(day.entries.filter(isAchievement), 2)).slice(0, 4);
+  // Places need the whole width, for what each of them waits for.
+  const wide = facts.pictures.filter(({ picture }) => picture.kind === "units");
+  const narrow = facts.pictures.filter(({ picture }) => picture.kind !== "units");
   const isNew = (entry: Entry) => lastVisit > 0 && entry.at > lastVisit;
 
   return (
     <>
-      {facts.numbers.length > 0 && (
+      {(facts.numbers.length > 0 || wide.length > 0 || facts.notes) && (
         <Section
           title={gt`Where ${{ company: plan.companyName }} is`}
           about={gt`Where the company is`}
@@ -443,11 +475,30 @@ function CompanyOverview({
           }
         >
           <Numbers facts={facts} />
+          {wide.map((drawn) => (
+            <div key={drawn.says} className="pt-4" data-about={drawn.says}>
+              <Drawn drawn={drawn} />
+            </div>
+          ))}
+          {facts.notes && (
+            <div className="max-w-prose pt-1 text-muted-foreground">
+              <FounderMarkdown
+                text={facts.notes}
+                project={plan.primarySpace?.project}
+                documentPath="lead/PLAN.md"
+              />
+            </div>
+          )}
         </Section>
       )}
 
       {/* In pairs, so a company without goals or dates leaves no hole. */}
       <div className="grid gap-x-10 gap-y-9 @3xl:grid-cols-2">
+        {narrow.map((drawn) => (
+          <div key={drawn.says} data-about={drawn.says} data-company={groupKey}>
+            <Drawn drawn={drawn} />
+          </div>
+        ))}
         {facts.goals && (
           <Section
             title={gt`Goals for the next two months`}
@@ -468,7 +519,7 @@ function CompanyOverview({
                 <BlockerRow
                   key={blocker.title}
                   blocker={blocker}
-                  groupKey={groupKey}
+                  plan={plan}
                   items={items}
                   onOpenItem={onOpenItem}
                 />
@@ -520,7 +571,7 @@ function CompanyOverview({
                 <li key={entry.key} className="flex items-baseline justify-between gap-4">
                   <span className="min-w-0 leading-snug">
                     <span className="line-clamp-2">
-                      {entry.kind === "out" && entry.row?.operation
+                      {entry.mail && entry.row?.operation
                         ? gt`Email sent: ${{ subject: entry.title }}`
                         : entry.title}
                       {isNew(entry) && (
@@ -594,7 +645,9 @@ function CompanyCard({
         </Button>
       </div>
       {facts.numbers.length > 0 && <Numbers facts={facts} compact />}
-      {facts.goals ? (
+      {facts.pictures[0] ? (
+        <Drawn drawn={facts.pictures[0]} compact />
+      ) : facts.goals ? (
         <Goals facts={facts} compact />
       ) : facts.steps.length > 0 ? (
         <Steps

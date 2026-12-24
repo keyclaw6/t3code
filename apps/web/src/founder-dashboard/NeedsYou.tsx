@@ -34,7 +34,7 @@ import { useFeedback } from "./Feedback";
 import { groupByNeed, ItemFacts, ItemMark, itemTitle, splitFirst, useNeedKinds } from "./needs";
 import { asksElsewhere, ElsewhereLink } from "./Overview";
 import { images, type Pending } from "./records";
-import type { AttentionItem, CompanyPlanSummary, MergedDecisionEntry } from "./scope";
+import type { AttentionItem, CompanyPlanSummary, MergedDecisionEntry, Visit } from "./scope";
 import {
   FounderMarkdown,
   muted,
@@ -355,6 +355,7 @@ export interface NeedsQueue {
 export function NeedsYou({
   plans,
   queue,
+  visit,
   selected,
   onSelect,
   onShown,
@@ -370,6 +371,8 @@ export function NeedsYou({
 }: {
   plans: readonly CompanyPlanSummary<Workspace>[];
   queue: NeedsQueue;
+  /** The list as he found it, to say how far he has come. */
+  visit: Visit | undefined;
   selected: string | null;
   onSelect: (key: string | null) => void;
   onShown: () => void;
@@ -392,6 +395,8 @@ export function NeedsYou({
   const [reading, setReading] = useState<string | null>(null);
 
   const { items } = queue;
+  const waiting = new Set(items.map((item) => item.key));
+  const done = visit?.keys.filter((key) => !waiting.has(key)).length ?? 0;
   // Coming back without picking one, he goes on with an answer he began, else with the first.
   const at = items.findIndex((item) => item.key === selected);
   const index =
@@ -529,6 +534,19 @@ export function NeedsYou({
         aria-label={gt`Waiting for you`}
         className={`min-w-0 space-y-5 @4xl:sticky @4xl:top-0 @4xl:max-h-[calc(100dvh-5.5rem)] @4xl:overflow-y-auto @4xl:overscroll-contain ${open ? "@max-4xl:hidden" : ""}`}
       >
+        {done > 0 && (
+          <div className="space-y-1.5 pr-2">
+            <p className="text-xs text-muted-foreground">
+              {gt`${{ done }} of ${{ total: done + items.length }} done`}
+            </p>
+            <div className="h-1 overflow-hidden rounded-full bg-foreground/15">
+              <div
+                className="h-full rounded-full bg-success"
+                style={{ width: `${(done / (done + items.length)) * 100}%` }}
+              />
+            </div>
+          </div>
+        )}
         {items.length === 0 && (
           <div className="space-y-1 py-2">
             <p className="text-lg font-semibold">
@@ -679,7 +697,8 @@ export function NeedsYou({
               onAnswered(
                 active.entry,
                 active.key,
-                (items[index + 1] ?? items[index - 1])?.key ?? null,
+                // On down the list, then back to whatever he passed over.
+                (items[index + 1] ?? items.find((item) => item.key !== active.key))?.key ?? null,
               )
             }
           />

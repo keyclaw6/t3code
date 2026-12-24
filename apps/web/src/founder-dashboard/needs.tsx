@@ -5,6 +5,7 @@ import {
   GlobeIcon,
   HandIcon,
   ImageIcon,
+  LayersIcon,
   MailIcon,
   MessageCircleQuestionIcon,
   SplitIcon,
@@ -80,7 +81,10 @@ export function ItemFacts({
   const duration = useDuration();
   const due = useReasonLabel()(item.reason);
   const since = waitingSince(item);
-  const parts = item.kind === "decision" ? item.entry.decision.asks.length : 1;
+  // Finished pieces, as on the question itself. The small choices beside them are not pieces.
+  const asks = item.kind === "decision" ? item.entry.decision.asks : [];
+  const finished = asks.filter((ask) => ask.copy || ask.artifact || ask.images?.length).length;
+  const parts = finished || asks.length;
   return (
     <span className="mt-0.5 block text-xs text-muted-foreground">
       {due && (
@@ -90,7 +94,7 @@ export function ItemFacts({
       )}
       {[
         showCompany && item.companyName,
-        parts > 1 && gt`${{ n: parts }} pieces`,
+        parts > 1 && (finished ? gt`${{ n: parts }} pieces` : gt`${{ n: parts }} short questions`),
         !due && since !== null && duration(now - since),
       ]
         .filter(Boolean)
@@ -162,19 +166,27 @@ export function PlatformMark({
 }
 
 /** What the item is about at a glance: the platform it goes to, a mail, a picture, a page. */
-export function ItemMark({ item }: { item: Item }) {
+export function ItemMark({
+  item,
+  onlyOwn = false,
+}: {
+  item: Item;
+  /** Nothing, where the only mark it has is the one of its group and that stands beside it. */
+  onlyOwn?: boolean;
+}) {
   const { Icon } = useNeedKinds()[item.need];
   if (item.kind === "decision") {
-    const { artifact, title, images } = item.entry.decision;
-    const platform =
-      artifact?.type === "post"
-        ? artifact.platforms[0]
-        : artifact?.type === "page"
-          ? artifact.platform
-          : (/\b(facebook|linkedin)\b/i.exec(title)?.[1]?.toLowerCase() as
-              | keyof typeof BRANDS
-              | undefined);
-    if (platform) return <PlatformMark platform={platform} />;
+    const { artifact, asks, title, images } = item.entry.decision;
+    const known = [artifact, ...asks.map((ask) => ask.artifact)].flatMap((made) =>
+      made?.type === "post" ? made.platforms : made?.type === "page" ? [made.platform] : [],
+    );
+    const named = [...title.matchAll(/\b(facebook|linkedin)\b/gi)].map(
+      (match) => match[1]!.toLowerCase() as keyof typeof BRANDS,
+    );
+    const platforms = [...new Set(known.length ? known : named)];
+    if (platforms.length === 1) return <PlatformMark platform={platforms[0]!} />;
+    // Going to more than one place is a campaign, not a Facebook matter.
+    if (platforms.length > 1) return <Mark Icon={LayersIcon} />;
     const Known =
       artifact?.type === "email"
         ? MailIcon
@@ -185,9 +197,9 @@ export function ItemMark({ item }: { item: Item }) {
             : item.need === "approve"
               ? FileTextIcon
               : Icon;
-    return <Mark Icon={Known} />;
+    return onlyOwn && Known === Icon ? null : <Mark Icon={Known} />;
   }
-  return <Mark Icon={Icon} />;
+  return onlyOwn ? null : <Mark Icon={Icon} />;
 }
 
 function Mark({ Icon }: { Icon: typeof MailIcon }) {

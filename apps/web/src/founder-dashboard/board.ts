@@ -8,6 +8,9 @@ import {
   reflowCopyText,
   summarizeLegacyDecider,
   type ReviewOutcome,
+  PICTURE_KINDS,
+  type Mover,
+  type Picture,
   type VisualBlock,
 } from "./decisions";
 import type { SaidEntry } from "./local";
@@ -27,6 +30,44 @@ export function findVisual<K extends VisualBlock["kind"]>(
     if (block?.kind === kind) return block as Extract<VisualBlock, { kind: K }>;
   }
   return null;
+}
+
+export interface DrawnPicture {
+  /** The sentence the plan writes above the drawing: what it shows. */
+  readonly says: string;
+  readonly picture: Picture;
+}
+
+/** The drawings of a plan section, each with the paragraph right above it as its headline. */
+export function findPictures(markdown: string | null | undefined): DrawnPicture[] {
+  const text = markdown ?? "";
+  const drawn: DrawnPicture[] = [];
+  let from = 0;
+  for (const match of text.matchAll(VISUAL_FENCE)) {
+    const above =
+      text
+        .slice(from, match.index)
+        .trim()
+        .split(/\n\s*\n/)
+        .at(-1) ?? "";
+    from = match.index + match[0].length;
+    const kind = match[1]!.toLowerCase();
+    if (!PICTURE_KINDS.includes(kind)) continue;
+    const picture = parseVisualFence(kind, match[2] ?? "") as Picture | null;
+    if (picture) drawn.push({ says: plainDisplayText(above.replace(/\s*\n\s*/g, " ")), picture });
+  }
+  return drawn;
+}
+
+/** What a plan section says besides its figures and drawings, so nothing in it is lost. */
+export function besidesPictures(markdown: string | null | undefined): string {
+  const drawn = new Set(findPictures(markdown).map(({ says }) => says));
+  return (markdown ?? "")
+    .replace(VISUAL_FENCE, "\n\n")
+    .split(/\n\s*\n/)
+    .map((block) => block.trim())
+    .filter((block) => block && !drawn.has(plainDisplayText(block.replace(/\s*\n\s*/g, " "))))
+    .join("\n\n");
 }
 
 /** First sentences of the first prose paragraph: what the company is, never a notice or a table. */
@@ -71,12 +112,15 @@ export interface Blocker {
   readonly title: string;
   readonly detail: string;
   readonly unblocks: string | null;
-  readonly owner: "you" | "agents" | "others";
+  readonly owner: Mover | "hold";
+  /** The open question that ends it, when the plan links to one. */
+  readonly question: string | null;
 }
 
 /**
  * Reads the plan's numbered bottlenecks, `**Title:** what is going on. *Unblocks:* what ends it.`
- * `*Unblocks (others):*` says that neither he nor the agents can end it.
+ * `*Unblocks (others):*` says that neither he nor the agents can end it, `(on hold)` that he has
+ * chosen to wait. A link to a file in `decisions/` names the question that is about it.
  * Returns null when the section is written another way, so the caller shows the original text.
  */
 export function parseBlockers(markdown: string | null | undefined): Blocker[] | null {
@@ -91,23 +135,26 @@ export function parseBlockers(markdown: string | null | undefined): Blocker[] | 
     const lead = /^\*\*(.+?)\*\*:?\s*(.*)$/.exec(text);
     if (!lead) return null;
     const [detail = "", others, unblocks] = lead[2]!.split(
-      /\s*\*{0,2}\bUnblocks(\s*\(others\))?(?::\*{0,2}|\*{0,2}:)\s*/i,
+      /\s*\*{0,2}\bUnblocks(\s*\((?:others|on hold)\))?(?::\*{0,2}|\*{0,2}:)\s*/i,
     );
     blockers.push({
       title: plainDisplayText(lead[1]!).replace(/:$/, ""),
-      detail: capitalize(plainDisplayText(detail)),
+      detail: capitalize(detail.trim()),
       unblocks: unblocks ? capitalize(plainDisplayText(unblocks)) : null,
       owner: others
-        ? "others"
+        ? /hold/i.test(others)
+          ? "hold"
+          : "others"
         : /\b(?:you|your|yours|dig|dit|din|dine)\b/i.test(unblocks ?? "")
           ? "you"
           : "agents",
+      question: /decisions\/([\w-]+)\.md/.exec(text)?.[1] ?? null,
     });
   }
   return blockers;
 }
 
-function capitalize(text: string): string {
+export function capitalize(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
@@ -146,16 +193,19 @@ export function choiceKind(choice: string): ChoiceKind {
   return /\b(?:not|ikke|don't)\b/i.test(words) ? "no" : "yes";
 }
 
+const CHOICE_NUMBER = /^(\d)[.):]\s+(?=\p{Lu})/u;
+
 /** A choice in plain words: no list number, and no mark the button shows in its own way. */
 export function choiceLabel(choice: string): string {
-  return choice.replace(/^\d+[.):\s]+(?=\S)/, "").replace(/\s*\((?:anbefalet|recommended)\)/i, "");
+  // Only the number of a choice, as in "2: Wait". "1 million" and "5. januar" are what he chooses.
+  return choice.replace(CHOICE_NUMBER, "").replace(/\s*\((?:anbefalet|recommended)\)/i, "");
 }
 
 /** Whether the question marks this choice as the agents' advice, on the button or in its table. */
 export function isRecommended(choice: string, question: string): boolean {
   const mark = /\((?:anbefalet|recommended)\)/i;
   if (mark.test(choice)) return true;
-  const number = /^\d+/.exec(choice)?.[0];
+  const number = CHOICE_NUMBER.exec(choice)?.[1];
   return (
     number !== undefined &&
     question.split("\n").some((line) => mark.test(line) && line.trim().startsWith(`${number}.`))
@@ -247,6 +297,10 @@ export interface HappenedLine {
   readonly by: string;
   readonly what: string;
   readonly link: string | null;
+  /** A picture of the result, by its path in the company's files. */
+  readonly image: string | null;
+  /** The question whose answer led to it, from a link to `decisions/<id>.md`. */
+  readonly answers: string | null;
 }
 
 /**
@@ -261,9 +315,22 @@ export function parseHappened(contents: string): HappenedLine[] {
       );
     if (!match) return [];
     const at = Date.parse(`${match[1]}T${match[2] ?? "12:00"}:00`);
-    const link = /https?:\/\/[^\s<>]*[^\s<>).,;:]/.exec(match[5] ?? "")?.[0] ?? null;
+    const rest = match[5] ?? "";
+    // `![what it shows](board/media/guide.webp)` beside the link, or instead of it.
+    const image = /!\[[^\]]*\]\(([^)\s]+)\)/.exec(rest);
+    const link =
+      /https?:\/\/[^\s<>]*[^\s<>).,;:]/.exec(rest.replace(image?.[0] ?? "", ""))?.[0] ?? null;
     return Number.isFinite(at)
-      ? [{ at, by: match[3]!.trim(), what: plainDisplayText(match[4]!), link }]
+      ? [
+          {
+            at,
+            by: match[3]!.trim(),
+            what: plainDisplayText(match[4]!),
+            link,
+            image: image?.[1] ?? null,
+            answers: /\bdecisions\/([\w.-]+)\.md\b/.exec(rest)?.[1] ?? null,
+          },
+        ]
       : [];
   });
 }
@@ -282,10 +349,15 @@ export interface PastEntry<TSpace, TThread> {
   readonly note: string | null;
   readonly outcome: ReviewOutcome | "answered" | null;
   readonly link?: string | null | undefined;
+  readonly image?: string | null | undefined;
   readonly space: TSpace | undefined;
   readonly thread: TThread | undefined;
   readonly decision?: MergedDecisionEntry<never> | undefined;
   readonly row?: Outbound | undefined;
+  /** What went out: a mail, or something published. */
+  readonly mail?: boolean | undefined;
+  /** The results the agents wrote down as coming from this answer of his. */
+  readonly cameOf?: readonly HappenedLine[] | undefined;
   readonly said?: SaidEntry | undefined;
   /** Told better by plain lines: shown only when he asks for agent runs. */
   readonly counted?: boolean | undefined;
@@ -376,6 +448,7 @@ export function buildPast<
         note: line.by,
         outcome: null,
         link: line.link,
+        image: line.image,
         space,
         thread: undefined,
       });
@@ -438,7 +511,10 @@ export function buildPast<
       countQuietly(at, kind);
       continue;
     }
-    if (/fail|ambiguous|prepared|attempting/i.test(row.state)) continue;
+    // Only what is known to have gone out. An uncertain send is the agents' to settle, not news.
+    if (!/^(?:verified|resolved|provider_accepted|sent|published|posted|done)$/i.test(row.state)) {
+      continue;
+    }
     entries.push({
       key: `out:${space.groupKey}:${row.ref}`,
       kind: "out",
@@ -453,7 +529,11 @@ export function buildPast<
       space,
       thread: thread as EnvironmentThreadShell | undefined,
       row,
+      mail: kind === "email",
+      // The record of a sent mail holds no words for him. A plain line tells it, if it matters.
+      counted: Boolean(row.operation) && tellers.has(space.groupKey),
     });
+    if (row.operation && tellers.has(space.groupKey)) countQuietly(at, kind);
   }
 
   const seen = new Set<string>();
@@ -511,6 +591,27 @@ export function buildPast<
       thread: space.threads.find((thread) => thread.id === said.threadId),
       said,
     });
+  }
+
+  // A result that names his question belongs to the last answer he gave before it.
+  for (const space of input.spaces) {
+    for (const line of space.files?.happened ?? []) {
+      if (!line.answers) continue;
+      const about = [`:${line.answers}:`, `:${line.answers}`];
+      const index = entries.reduce((best, entry, at) => {
+        const his =
+          entry.kind === "decided" &&
+          entry.groupKey === space.groupKey &&
+          entry.at <= line.at + 60_000 &&
+          (entry.said?.decisionId === line.answers ||
+            entry.key.includes(about[0]!) ||
+            entry.key.endsWith(about[1]!));
+        return his && (best < 0 || entry.at > entries[best]!.at) ? at : best;
+      }, -1);
+      const entry = entries[index];
+      if (!entry || entry.cameOf?.some(({ what }) => what === line.what)) continue;
+      entries[index] = { ...entry, cameOf: [...(entry.cameOf ?? []), line] };
+    }
   }
 
   const days = new Map<number, Entry[]>();
@@ -637,22 +738,21 @@ function emptied(original: OriginalText | null, piece: PieceDraft | undefined): 
   );
 }
 
+/** The whole text as it stands now, its fields first. Null when he has cleared what it needs. */
+export function whole(original: OriginalText, piece: PieceDraft | undefined): string | null {
+  if (emptied(original, piece)) return null;
+  const lines = original.headers
+    .map(({ key, value }) => ({ key, value: (piece?.headers?.[key] ?? value).trim() }))
+    .filter(({ value }) => value)
+    .map(({ key, value }) => `${key}: ${value}`);
+  return [lines.join("\n"), (piece?.body ?? original.body).trim()].filter(Boolean).join("\n\n");
+}
+
 /** The whole text with his changes in it, or null when it says what it said before. */
 function rewritten(original: OriginalText | null, piece: PieceDraft | undefined): string | null {
-  if (!original || !piece || emptied(original, piece)) return null;
-  const body = (piece.body ?? original.body).trim();
-  const headers = original.headers.map(({ key, value }) => ({
-    key,
-    value: (piece.headers?.[key] ?? value).trim(),
-  }));
-  if (
-    body === original.body.trim() &&
-    headers.every(({ value }, index) => value === original.headers[index]!.value.trim())
-  ) {
-    return null;
-  }
-  const lines = headers.filter(({ value }) => value).map(({ key, value }) => `${key}: ${value}`);
-  return [lines.join("\n"), body].filter(Boolean).join("\n\n");
+  if (!original || !piece) return null;
+  const now = whole(original, piece);
+  return now === whole(original, undefined) ? null : now;
 }
 
 function remark(note: FeedbackNote): string {
@@ -668,8 +768,8 @@ const named = (note: FeedbackNote) =>
   note.about ? remark(note).replace("”: ", `” (${note.about}): `) : remark(note);
 
 /**
- * What his answer says, from everything on screen and nothing else. The choice he made last
- * decides: a rewrite belongs to a yes or a change, so after a no it is kept but never sent.
+ * What his answer says, from everything on screen and nothing else. His changes to the text go
+ * with every answer but a no, and only a yes or a change makes them approved.
  */
 export function readAnswer(
   draft: AnswerDraft,
@@ -677,38 +777,46 @@ export function readAnswer(
   original: OriginalText | null,
 ) {
   const piece = draft.pieces[MAIN_PIECE];
-  const rewriting = kind !== "no" && kind !== "other";
+  const rewriting = kind !== "no";
   const rewrite = rewriting ? rewritten(original, piece) : null;
-  const canAskAgain = kind === "edit" || rewrite !== null;
-  const again = canAskAgain && draft.showAgain;
   const remarks = remarksOf(draft);
   const comment = draft.comment.trim();
+  const bare = !comment && remarks.length === 0;
+  const canAskAgain = kind === "edit" || rewrite !== null || (kind === "yes" && !bare);
+  const again = canAskAgain && draft.showAgain;
 
   const parts = [
-    // His rewritten text says it all. "Change the text" or a yes before "show me again" would confuse.
-    rewrite !== null && (kind === "edit" || again) ? "" : draft.choice.trim(),
+    // "Change the text", or a yes in front of "show me again", would say two things at once.
+    (rewrite !== null && kind === "edit") || (again && kind === "yes")
+      ? ""
+      : choiceLabel(draft.choice.trim()),
     comment,
     ...remarks.map(named),
   ].filter(Boolean);
   if (rewrite !== null) {
-    parts.push(
-      `${again ? "Use my wording below, and show me the finished version before it goes out." : "Approved with my wording. Use exactly this text:"}\n\n${rewrite}\n`,
-    );
+    const how =
+      kind === "other"
+        ? `Use my changes to the text as well${again ? ", and show me the finished version before it goes out" : ""}:`
+        : again
+          ? "Use my wording below, and show me the finished version before it goes out."
+          : "Approved with my wording. Use exactly this text:";
+    parts.push(`${how}\n\n${rewrite}\n`);
   } else if (again) {
     parts.push("Show me the new version before it goes out.");
   }
 
-  const bare = !comment && remarks.length === 0;
   const outcome: ReviewOutcome | undefined =
     kind === "no"
       ? "rejected"
-      : rewrite !== null || kind === "edit"
-        ? "edited"
-        : kind === "yes"
-          ? bare
-            ? "unchanged"
-            : "edited"
-          : undefined;
+      : kind === "other"
+        ? undefined
+        : rewrite !== null || kind === "edit"
+          ? "edited"
+          : kind === "yes"
+            ? bare
+              ? "unchanged"
+              : "edited"
+            : undefined;
   return {
     text: parts.join("\n"),
     outcome,
@@ -736,6 +844,8 @@ export interface Piece {
 const OWN_WORDS = "yes, with my wording. Use exactly this text" as const;
 const OWN_WORDS_AGAIN =
   "use my wording below, and show me the finished version before it goes out" as const;
+const NOTED = "yes, with this comment" as const;
+const NOTED_AGAIN = "change it as I say here, and show it to me again before it goes out" as const;
 
 export type PieceState =
   | "open"
@@ -785,7 +895,9 @@ export function readBatch(draft: AnswerDraft, pieces: readonly Piece[], all: "ye
   };
   const comment = draft.comment.trim();
   const touched = all !== null || counts.edited + counts.out + counts.picked + count("empty") > 0;
-  const again = counts.edited > 0 && draft.showAgain;
+  const canAskAgain =
+    counts.edited + counts.noted > 0 || (all === "yes" && counts.yes > 0 && comment !== "");
+  const again = canAskAgain && draft.showAgain;
 
   const lines = pieces.map((piece, index) => {
     const mine = draft.pieces[piece.key];
@@ -796,7 +908,7 @@ export function readBatch(draft: AnswerDraft, pieces: readonly Piece[], all: "ye
         case "yes":
           return "yes, unchanged";
         case "noted":
-          return "yes, with this comment";
+          return again ? NOTED_AGAIN : NOTED;
         case "no":
           return `no${why}`;
         case "out":
@@ -815,7 +927,7 @@ export function readBatch(draft: AnswerDraft, pieces: readonly Piece[], all: "ye
   });
   const said = [
     counts.yes && `yes to ${counts.yes}`,
-    counts.noted && `yes to ${counts.noted} with a comment`,
+    counts.noted && (again ? `${counts.noted} to change` : `yes to ${counts.noted} with a comment`),
     counts.edited && `${counts.edited} with my wording`,
     all === "no" && `no to all ${count("no")}`,
     counts.picked && `${counts.picked} answered`,
@@ -834,7 +946,12 @@ export function readBatch(draft: AnswerDraft, pieces: readonly Piece[], all: "ye
           ? "edited"
           : "unchanged";
   return {
-    text: [touched ? [head, ...lines].join("\n") : "", comment, ...loose]
+    text: [
+      touched ? [head, ...lines].join("\n") : "",
+      comment,
+      again && comment ? "Show me what this changes before it goes out." : "",
+      ...loose,
+    ]
       .filter(Boolean)
       .join("\n"),
     /** The same in one line, for his own list of what he said. */
@@ -842,23 +959,10 @@ export function readBatch(draft: AnswerDraft, pieces: readonly Piece[], all: "ye
     outcome,
     states,
     counts,
+    canAskAgain,
     again,
     /** Something is answered and something is not, so the message would leave him a question. */
     incomplete: touched && all !== "no" && counts.open > 0,
     onlyRemarks: !touched && !comment && remarks.length > 0,
   };
-}
-
-/** Whether a waiting question is one this obstacle is about, by a name they share. */
-export function sharesSubject(
-  blocker: Pick<Blocker, "title" | "detail">,
-  question: string,
-  company: string,
-): boolean {
-  const words = (text: string) => new Set(text.toLowerCase().match(/[\p{L}]{6,}/gu));
-  const own = words(company);
-  const about = words(question);
-  return [...words(`${blocker.title} ${blocker.detail}`)].some(
-    (word) => about.has(word) && !own.has(word),
-  );
 }

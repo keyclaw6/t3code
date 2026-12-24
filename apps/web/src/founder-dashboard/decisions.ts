@@ -541,14 +541,15 @@ export function extractCopySection(fileContents: string, heading: string): strin
   const rawBody = hits[0]!.body.replace(/^\n+|\s+$/g, "");
   if (!rawBody) return null;
   const lines = rawBody.split("\n");
-  const quoted = lines.filter((l) => l.startsWith(">"));
-  const extracted =
-    quoted.length > 0
-      ? quoted
-          .map((l) => l.replace(/^> ?/, ""))
-          .join("\n")
-          .replace(/^\n+|\s+$/g, "")
-      : rawBody;
+  // Quoted from top to bottom, the marks are not part of the text. A mail with an earlier reply
+  // quoted in it is one text, and dropping the rest of it would show him the wrong words.
+  const extracted = lines.every((l) => l.startsWith(">") || !l.trim())
+    ? lines
+        .filter((l) => l.startsWith(">"))
+        .map((l) => l.replace(/^> ?/, ""))
+        .join("\n")
+        .replace(/^\n+|\s+$/g, "")
+    : rawBody;
   return extracted ? extracted + "\n" : null;
 }
 
@@ -1551,7 +1552,7 @@ export function formatDecisionReply(input: {
 }): string {
   const who = input.actor.trim() || "Board";
   const lines = [
-    `${who} answered "${input.decision.title}" (${input.company} · ${input.decision.id}, version ${input.decision.version}): ${input.answer.trim()}`,
+    `${who} answered "${plainDisplayText(input.decision.title)}" (${input.company} · ${input.decision.id}, version ${input.decision.version}): ${input.answer.trim()}`,
   ];
   if (input.outcome) {
     lines.push(`Outcome: ${input.outcome}`);
@@ -1751,6 +1752,51 @@ export type VisualBlock =
       readonly kind: "compare";
       readonly headers: readonly string[];
       readonly rows: readonly (readonly string[])[];
+    }
+  | Picture;
+
+/** Whose move something is, as the agents write it in front of what it waits for. */
+export type Mover = "you" | "agents" | "others";
+
+/** A drawing that carries a whole state, not a list of values. */
+export type Picture =
+  | {
+      /** How many of something each place has, by how far along they are. */
+      readonly kind: "units";
+      readonly states: readonly string[];
+      readonly rows: readonly {
+        readonly label: string;
+        readonly counts: readonly number[];
+        readonly mover: Mover | null;
+        readonly waits: string;
+      }[];
+    }
+  | {
+      /** One number over time, with a second, rare one as dots under it. */
+      readonly kind: "trend";
+      readonly name: string;
+      readonly dots: string | null;
+      readonly rows: readonly {
+        readonly date: string;
+        readonly value: number;
+        readonly dots: number;
+      }[];
+    }
+  | {
+      /** How many are left at each step on the way. */
+      readonly kind: "funnel";
+      readonly rows: readonly {
+        readonly label: string;
+        readonly value: number;
+        readonly note: string;
+      }[];
+    }
+  | {
+      /** What there is, and whether it covers each thing it has to pay for. */
+      readonly kind: "budget";
+      readonly unit: string;
+      readonly have: { readonly label: string; readonly value: number };
+      readonly rows: readonly { readonly label: string; readonly value: number }[];
     };
 
 function splitPipeRow(line: string): string[] {
@@ -1775,6 +1821,86 @@ function splitPipeRow(line: string): string[] {
 }
 
 const MAX_VISUAL_ROWS = 12;
+/** How many lines each kind may have, its header line included. */
+const VISUAL_LINES: Readonly<Record<string, number>> = {
+  compare: MAX_VISUAL_ROWS + 1,
+  units: 9,
+  trend: 32,
+  funnel: 6,
+  budget: 5,
+};
+const MAX_UNITS = 40;
+const MAX_DOTS = 6;
+
+const plainNumber = (cell: string | undefined): number | null =>
+  cell !== undefined && /^\d+(?:\.\d+)?$/.test(cell) ? Number(cell) : null;
+
+/** The kinds that draw a state. Each reads like the table it is, and is refused whole if a row is off. */
+function parsePicture(kind: string, rows: readonly string[][]): Picture | null {
+  if (kind === "units") {
+    const [head, ...places] = rows;
+    if (!head || head.length < 3 || head.length > 5 || !places.length) return null;
+    const parsed = places.map((cells) => {
+      const counts = cells.slice(1, -1).map(plainNumber);
+      const said = /^(you|agents|others)\s*:\s*(.+)$/i.exec(cells.at(-1) ?? "");
+      const total = counts.reduce<number>((sum, n) => sum + (n ?? 0), 0);
+      return cells.length === head.length &&
+        cells[0] &&
+        counts.every((n) => n !== null && Number.isInteger(n)) &&
+        total <= MAX_UNITS
+        ? {
+            label: cells[0],
+            counts: counts as number[],
+            mover: (said?.[1]?.toLowerCase() as Mover | undefined) ?? null,
+            waits: said?.[2] ?? cells.at(-1)!,
+          }
+        : null;
+    });
+    return parsed.every((row) => row !== null)
+      ? { kind, states: head.slice(1, -1), rows: parsed }
+      : null;
+  }
+  if (kind === "trend") {
+    const [head, ...points] = rows;
+    if (!head || head.length < 2 || head.length > 3 || !head[1] || points.length < 2) return null;
+    const parsed = points.map((cells) => {
+      const value = plainNumber(cells[1]);
+      const dots = head.length === 3 ? plainNumber(cells[2]) : 0;
+      return cells.length === head.length &&
+        cells[0] &&
+        value !== null &&
+        dots !== null &&
+        Number.isInteger(dots) &&
+        dots <= MAX_DOTS
+        ? { date: cells[0], value, dots }
+        : null;
+    });
+    return parsed.every((row) => row !== null)
+      ? { kind, name: head[1], dots: head[2] || null, rows: parsed }
+      : null;
+  }
+  if (kind === "funnel") {
+    const parsed = rows.map((cells) => {
+      const value = plainNumber(cells[1]);
+      return cells.length <= 3 && cells[0] && value !== null
+        ? { label: cells[0], value, note: cells[2] ?? "" }
+        : null;
+    });
+    if (parsed.length < 2 || !parsed.every((row) => row !== null) || !parsed[0]!.value) return null;
+    return { kind, rows: parsed };
+  }
+  if (kind === "budget") {
+    const parsed = rows.map((cells) => {
+      const value = plainNumber(cells[1]);
+      return cells.length <= 3 && cells[0] && value !== null ? { label: cells[0], value } : null;
+    });
+    if (parsed.length < 2 || !parsed.every((row) => row !== null)) return null;
+    return { kind, unit: rows[0]![2] ?? "", have: parsed[0]!, rows: parsed.slice(1) };
+  }
+  return null;
+}
+
+export const PICTURE_KINDS: readonly string[] = ["units", "trend", "funnel", "budget"];
 
 /**
  * Parses safe, declarative pipe-separated `visual <kind>` Markdown blocks (`kpi`, `bars`,
@@ -1787,9 +1913,8 @@ export function parseVisualFence(kindRaw: string, body: string): VisualBlock | n
     .split("\n")
     .map((l) => l.trim())
     .filter(Boolean);
-  if (!lines.length || lines.length > MAX_VISUAL_ROWS + (kind === "compare" ? 1 : 0)) {
-    return null;
-  }
+  if (!lines.length || lines.length > (VISUAL_LINES[kind] ?? MAX_VISUAL_ROWS)) return null;
+  if (PICTURE_KINDS.includes(kind)) return parsePicture(kind, lines.map(splitPipeRow));
 
   if (kind === "kpi") {
     if (lines.length > MAX_VISUAL_ROWS) return null;
@@ -2186,7 +2311,10 @@ export function parseThreeHorizonPlan(contents: string | null | undefined): Thre
       extras: [],
     };
   }
-  const normalized = contents.replace(/^\uFEFF/, "").replaceAll("\r\n", "\n");
+  const normalized = contents
+    .replace(/^\uFEFF/, "")
+    .replaceAll("\r\n", "\n")
+    .replace(/<!--[\s\S]*?-->/g, "");
   const beforeH2 = textBeforeHeading(normalized, 2)
     .replace(/^# [^\n]+\n?/, "")
     .trim();

@@ -38,10 +38,12 @@ import {
   MAIN_PIECE,
   readAnswer,
   readBatch,
+  whole,
   type AnswerDraft,
   type ChoiceKind,
   type PieceDraft,
 } from "./board";
+import { Changes, SinceLast } from "./Changes";
 import type { Workspace } from "./Dashboard";
 import { DecisionArtifactPreview, originalText, PLATFORM_NAME } from "./DecisionArtifact";
 import {
@@ -56,7 +58,7 @@ import {
   type SeenReceipt,
 } from "./decisions";
 import { ActingAs, Commentable, CommentButton, initialActor, QuoteNotes } from "./Feedback";
-import { recordSaid, saveActor } from "./local";
+import { readSeenTexts, recordSaid, recordSeenTexts, saveActor } from "./local";
 import { ItemMark, useReasonLabel, waitingSince } from "./needs";
 import { resolveReplyRoute, type AttentionItem, type MergedDecisionEntry } from "./scope";
 import {
@@ -148,6 +150,7 @@ function NotesSheet({
   onClose: () => void;
 }) {
   const { decision, space } = entry;
+  const evidence = decision.legacy ? "" : decision.evidence.trim();
   return (
     <Sheet open onOpenChange={(open) => !open && onClose()}>
       <SheetPopup>
@@ -161,22 +164,32 @@ function NotesSheet({
           tabIndex={0}
           className="space-y-3 overflow-y-auto p-5 text-xs outline-none wrap-anywhere"
         >
-          <FounderMarkdown
-            text={decision.raw.replace(/```json decision[\s\S]*?```/, "")}
-            project={space.project}
-            documentPath={decision.path}
-          />
-          <p className={muted}>
-            <code>{decision.path}</code>
-          </p>
-          {receipts.map((receipt) => (
-            <p key={receipt.label} className={muted}>
-              <code>
-                {receipt.label}
-                {receipt.blob ? `@${receipt.blob.slice(0, 12)}` : ""}
-              </code>
-            </p>
-          ))}
+          {evidence && (
+            <FounderMarkdown text={evidence} project={space.project} documentPath={decision.path} />
+          )}
+          <details open={!evidence} className={evidence ? "border-t border-border pt-3" : ""}>
+            <summary className="cursor-pointer text-muted-foreground hover:text-foreground">
+              <T>The whole file</T>
+            </summary>
+            <div className="mt-3 space-y-3">
+              <FounderMarkdown
+                text={decision.raw.replace(/```json decision[\s\S]*?```/, "")}
+                project={space.project}
+                documentPath={decision.path}
+              />
+              <p className={muted}>
+                <code>{decision.path}</code>
+              </p>
+              {receipts.map((receipt) => (
+                <p key={receipt.label} className={muted}>
+                  <code>
+                    {receipt.label}
+                    {receipt.blob ? `@${receipt.blob.slice(0, 12)}` : ""}
+                  </code>
+                </p>
+              ))}
+            </div>
+          </details>
         </div>
       </SheetPopup>
     </Sheet>
@@ -292,6 +305,8 @@ export function DecisionCard({
 
   const [generalOpen, setGeneralOpen] = useState(false);
   const [notesOpen, setNotesOpen] = useState(false);
+  const [changesOpen, setChangesOpen] = useState(false);
+  const [seenTexts] = useState(() => readSeenTexts(entry.groupKey, decision.id));
   const [actor, setActor] = useState(() => initialActor(entry.groupKey, boardMembers));
   const [stopStatus, setStopStatus] = useState<string | null>(null);
   const [stopBusy, setStopBusy] = useState(false);
@@ -419,7 +434,7 @@ export function DecisionCard({
   const total = batch && !outdated ? readBatch({ ...draft, choice }, batch, all) : null;
   const reply = total ?? answer;
   const needsWords = total ? total.incomplete : answer.needsWords;
-  // Changes he made that a no, or a choice such as "wait", leaves behind.
+  // Changes he made that a no leaves behind.
   const kept = batch
     ? all === "no" &&
       readBatch({ ...draft, choice: "" }, batch, null).states.some((state) => state === "edited")
@@ -453,8 +468,8 @@ export function DecisionCard({
 
   const changePiece = (key: string, change: Partial<PieceDraft>) =>
     write({
-      // Typing in a text or taking a piece out says he is past a no.
-      ...(chosen === "no" || (chosen === "other" && !outdated) ? { choice: "" } : {}),
+      // Typing in a text or taking a piece out says he is past a no. Any other choice stands.
+      ...(chosen === "no" ? { choice: "" } : {}),
       pieces: { ...draft.pieces, [key]: { ...draft.pieces[key], ...change } },
     });
 
@@ -487,6 +502,15 @@ export function DecisionCard({
       threadId: route.thread.id,
       decisionId: decision.id,
     });
+    // As he left them, so the next version can say what is new in it.
+    recordSeenTexts(
+      entry.groupKey,
+      decision.id,
+      (batch ?? [{ key: MAIN_PIECE, original }]).flatMap((piece) => {
+        const text = piece.original && whole(piece.original, draft.pieces[piece.key]);
+        return text ? [[piece.key, text] as const] : [];
+      }),
+    );
     onAnswered?.();
   }
 
@@ -574,8 +598,13 @@ export function DecisionCard({
         edited > 0 && gt`${{ n: edited }} with my wording`,
         picked > 0 && gt`${{ n: picked }} answered`,
         out > 0 && gt`${{ n: out }} left out`,
+        draft.comment.trim() && gt`your comment`,
       ].filter(Boolean);
+      if (total.again) said.push(gt`then show me again`);
       return said.length ? gt`Send: ${{ what: said.join(", ") }}` : gt`Send`;
+    }
+    if (chosen === "other" && answer.hasRewrite && !answer.needsWords) {
+      return gt`Send “${{ choice: choiceLabel(choice) }}” with my changes`;
     }
     if (answer.again && !answer.needsWords) return gt`Send changes, then show me again`;
     if (answer.hasRewrite) return gt`Send with my wording`;
@@ -795,6 +824,7 @@ export function DecisionCard({
                 pieces={batch}
                 states={total?.states ?? []}
                 drafts={draft.pieces}
+                seen={seenTexts}
                 companyName={entry.companyName}
                 space={space}
                 disabled={sending || !answerable || outdated}
@@ -831,15 +861,27 @@ export function DecisionCard({
                           <T>Changed by you</T>
                         )}
                       </span>
-                      <Button
-                        size="xs"
-                        variant="ghost-muted"
-                        disabled={sending}
-                        onClick={() => write({ pieces: {} })}
-                      >
-                        <Undo2Icon />
-                        <T>Undo my changes</T>
-                      </Button>
+                      <span className="flex gap-1">
+                        {!answer.emptied && (
+                          <Button
+                            size="xs"
+                            variant="ghost-muted"
+                            aria-expanded={changesOpen}
+                            onClick={() => setChangesOpen(!changesOpen)}
+                          >
+                            {changesOpen ? <T>Hide what I changed</T> : <T>Show what I changed</T>}
+                          </Button>
+                        )}
+                        <Button
+                          size="xs"
+                          variant="ghost-muted"
+                          disabled={sending}
+                          onClick={() => write({ pieces: {} })}
+                        >
+                          <Undo2Icon />
+                          <T>Undo my changes</T>
+                        </Button>
+                      </span>
                     </>
                   ) : (
                     <>
@@ -862,6 +904,15 @@ export function DecisionCard({
                     </>
                   )}
                 </div>
+              )}
+              {original && !answer.hasRewrite && (
+                <SinceLast before={seenTexts[MAIN_PIECE]} after={whole(original, undefined)} />
+              )}
+              {changesOpen && original && whole(original, draft.pieces[MAIN_PIECE]) && (
+                <Changes
+                  before={whole(original, undefined)!}
+                  after={whole(original, draft.pieces[MAIN_PIECE])!}
+                />
               )}
               <DecisionArtifactPreview
                 artifact={artifact}
@@ -909,7 +960,7 @@ export function DecisionCard({
           <div className="contents @2xl:sticky @2xl:top-4 @2xl:block @2xl:space-y-6 @2xl:self-start">
             <form
               aria-label={gt`Your answer`}
-              className="order-last -mx-5 -mb-5 border-t border-border bg-card px-5 py-4 @max-2xl:sticky @max-2xl:bottom-0 @2xl:m-0 @2xl:border-0 @2xl:p-0"
+              className="order-last -mx-5 -mb-5 border-t border-border bg-card px-5 py-4 @max-2xl:sticky @max-2xl:bottom-0 @2xl:mx-0 @2xl:mb-6 @2xl:border-0 @2xl:p-0"
               onSubmit={(event) => {
                 event.preventDefault();
                 once(submit);
@@ -967,7 +1018,7 @@ export function DecisionCard({
                   </div>
                 )}
 
-                {(total ? total.counts.edited > 0 : answer.canAskAgain) && (
+                {(total ?? answer).canAskAgain && (
                   <label className="flex items-center gap-2 text-xs">
                     <input
                       type="checkbox"
@@ -1056,7 +1107,12 @@ export function DecisionCard({
                     <T>This company has no conversation to send it to yet.</T>
                   </p>
                 ) : (
-                  <SendState status={canSend ? draft.status : "readonly"} />
+                  <SendState status={canSend ? draft.status : "readonly"} thread={targetThread} />
+                )}
+                {route?.guessed && targetThread && draft.status === "idle" && (
+                  <p className={muted}>
+                    {gt`Goes to “${{ thread: targetThread.title }}”, which passes it on.`}
+                  </p>
                 )}
                 {answer.emptied && !total && (
                   <p className="text-xs text-warning">

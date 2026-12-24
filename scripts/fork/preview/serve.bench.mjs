@@ -13,6 +13,8 @@ const board = path.join(web, "src/founder-dashboard");
 const require = createRequire(path.join(web, "package.json"));
 const { createServer, loadConfigFromFile, mergeConfig } = await import(require.resolve("vite"));
 
+// Another port shows two versions side by side.
+const port = Number(process.env.PORT) || 5799;
 const fixturePath = path.join(os.homedir(), ".cache/t3code-founder-preview/fixture.json");
 const roots = JSON.parse(fs.readFileSync(fixturePath, "utf8")).projects.map(
   (p) => p.workspace_root,
@@ -144,7 +146,7 @@ const server = await createServer(
     optimizeDeps: { entries: [path.join(here, "main.bench.tsx")] },
     server: {
       host: "127.0.0.1",
-      port: 5799,
+      port,
       strictPort: true,
       open: false,
       fs: { strict: false },
@@ -152,4 +154,4 @@ const server = await createServer(
   }),
 );
 await server.listen();
-console.log("http://127.0.0.1:5799/board");
+console.log(`http://127.0.0.1:${port}/board`);

@@ -101,6 +101,27 @@ export function operationPage(
     .map(({ path }) => path);
 }
 
+/**
+ * The questions that wait for him, from files alone. Of a question held in several checkouts the
+ * first copy speaks, and what he has answered or hidden here is left out, as on the board.
+ */
+export function waitingQuestions(
+  found: readonly { readonly groupKey: string; readonly decision: ParsedDecision }[],
+  snoozes: Readonly<Record<string, number>>,
+  sent: Readonly<Record<string, number>>,
+): string[] {
+  const seen = new Set<string>();
+  return found.flatMap(({ groupKey, decision }) => {
+    const question = `${groupKey}:${decision.id}`;
+    if (seen.has(question)) return [];
+    seen.add(question);
+    const key = cardVersionKey(groupKey, decision.id, decision.version);
+    const waits =
+      isOpenDecision(decision.state) && decision.state !== "prepared" && !decision.parseError;
+    return waits && snoozes[key] === undefined && sent[key] === undefined ? [question] : [];
+  });
+}
+
 export function decisionPage(paths: readonly string[], limit: number) {
   const dateOf = (path: string) =>
     path.match(/20\d\d-?[01]\d-?[0-3]\d/)?.[0]?.replaceAll("-", "") ?? "";
@@ -840,6 +861,45 @@ function dueAttentionReason(dueMs: number, now: number): AttentionReason {
   };
 }
 
+/** The order he found the list in. Answering one must not move the others about. */
+export interface Visit {
+  readonly keys: readonly string[];
+  readonly first: ReadonlySet<string>;
+  readonly needs: readonly NeedKind[];
+}
+
+interface Listed {
+  readonly key: string;
+  readonly first: boolean;
+  readonly urgent: boolean;
+  readonly need: NeedKind;
+}
+
+export function startVisit(items: readonly Listed[]): Visit {
+  return {
+    keys: items.map((item) => item.key),
+    first: new Set(items.filter((item) => item.first).map((item) => item.key)),
+    needs: [...new Set(items.filter((item) => !item.first).map((item) => item.need))],
+  };
+}
+
+/** The list as it was when he came, less what he has answered. What came since goes last in its kind. */
+export function keepOrder<TItem extends Listed>(items: readonly TItem[], visit: Visit): TItem[] {
+  const at = new Map(visit.keys.map((key, index) => [key, index] as const));
+  const place = (item: TItem) => {
+    if (item.first) return -1;
+    const kind = visit.needs.indexOf(item.need);
+    return kind < 0 ? visit.needs.length + NEED_ORDER[item.need] : kind;
+  };
+  const last = visit.keys.length;
+  return items
+    .map((item) => ({
+      ...item,
+      first: visit.first.has(item.key) || (!at.has(item.key) && item.urgent),
+    }))
+    .toSorted((a, b) => place(a) - place(b) || (at.get(a.key) ?? last) - (at.get(b.key) ?? last));
+}
+
 const NEED_ORDER: Record<NeedKind, number> = { decide: 0, approve: 1, answer: 2, do: 3 };
 
 export interface OpenTurn<TSpace> {
@@ -937,8 +997,13 @@ export function buildAttentionQueue<
     readonly timestamp: number;
   }[] = [];
 
-  const openDecisions = input.decisions.filter((d) => isOpenDecision(d.decision.state));
-  for (const entry of openDecisions) {
+  for (const entry of input.decisions) {
+    // Two machines disagree and one of them still asks: he hears of it, whichever is shown.
+    if (entry.conflict?.some(({ decision }) => decision.state === "waiting")) {
+      broken.push(entry);
+      continue;
+    }
+    if (!isOpenDecision(entry.decision.state)) continue;
     if (entry.decision.state === "prepared") {
       prepared.push(entry);
       continue;

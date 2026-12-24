@@ -8,8 +8,8 @@ import { plainDisplayText } from "./decisions";
 import { CommentButton } from "./Feedback";
 import { readPlan, Section } from "./Overview";
 import { parseAuthority, parsePlan } from "./records";
-import { selectActiveJobs, type CompanyPlanSummary } from "./scope";
-import { FounderMarkdown, muted, OpenThread, useDayLabel, clockTime, type Thread } from "./shared";
+import { type CompanyPlanSummary } from "./scope";
+import { FounderMarkdown, OpenThread, useDayLabel, clockTime, type Thread } from "./shared";
 
 type Plan = CompanyPlanSummary<Workspace>;
 type View = "plan" | "teams" | "rules";
@@ -130,6 +130,16 @@ function PlanView({ plan, now }: { plan: Plan; now: number }) {
         path="lead/go-to-market.md"
       />
       <More title={gt`Other plan notes`} plan={plan} sections={horizon.extras} path={file} />
+      {horizon.isThreeHorizon && plan.plan && (
+        <details className="border-t border-border pt-4">
+          <summary className="cursor-pointer text-muted-foreground hover:text-foreground">
+            <T>The whole plan, as the agents wrote it</T>
+          </summary>
+          <div className="mt-4" data-company={groupKey} data-about="lead/PLAN.md">
+            <Doc plan={plan} text={plan.plan.replace(/^\s*# [^\n]+\n/, "")} path={file} />
+          </div>
+        </details>
+      )}
     </div>
   );
 }
@@ -174,7 +184,6 @@ function TeamsView({
   const threads = new Map(
     spaces.flatMap((s) => s.threads.map((t) => [t.id as string, t] as const)),
   );
-  const jobs = selectActiveJobs(spaces);
   const failing = running.filter((task) => reportedScheduledRunStatus(task) === "failed");
   const dayLabel = useDayLabel(now);
   const told = [
@@ -186,29 +195,6 @@ function TeamsView({
   ].toSorted((a, b) => b.at - a.at);
   return (
     <div className="space-y-9">
-      <Section title={gt`Working now`}>
-        {jobs.length === 0 ? (
-          <p className="text-muted-foreground">
-            <T>No agents are working right now.</T>
-          </p>
-        ) : (
-          <ul className="space-y-2">
-            {jobs.map((job) => (
-              <li key={job.thread.id} className="flex items-baseline justify-between gap-3">
-                <OpenThread thread={job.thread} title={job.thread.title} inline />
-                {job.subagentCount > 0 && (
-                  <span className={muted}>
-                    {job.subagentCount === 1
-                      ? gt`with 1 helper`
-                      : gt`with ${{ n: job.subagentCount }} helpers`}
-                  </span>
-                )}
-              </li>
-            ))}
-          </ul>
-        )}
-      </Section>
-
       {departments.length > 0 && (
         <Section title={gt`Departments`}>
           <div className="grid items-start gap-x-10 gap-y-6 @3xl:grid-cols-2">

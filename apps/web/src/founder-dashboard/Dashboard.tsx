@@ -23,7 +23,7 @@ import type { SidebarProjectGroupMember } from "~/sidebarProjectGrouping";
 import { useQuietThreadShells } from "~/state/entities";
 import { useEnvironmentIdentities } from "~/state/environments";
 import { liveShellEnvironmentIdsAtom } from "~/state/shell";
-import { buildPast, EMPTY_ANSWER, type AnswerDraft } from "./board";
+import { buildPast, EMPTY_ANSWER } from "./board";
 import { Company } from "./Company";
 import {
   isActiveCoreCompany,
@@ -37,11 +37,14 @@ import {
   clearDecisionSent,
   clearSnooze,
   markDecisionSent,
+  readDrafts,
   readLastVisit,
   readSaid,
   readSentReceipts,
   readSnoozes,
   setSnooze,
+  writeCheckouts,
+  writeDrafts,
   writeLastVisit,
 } from "./local";
 import { answerKey, isTypingTarget, NeedsYou } from "./NeedsYou";
@@ -53,16 +56,20 @@ import {
   COMPANY,
   findOpenTurns,
   INITIAL_OPERATION_LIMIT,
+  keepOrder,
   mergeCompanyPlans,
   mergeDecisions,
   mergeOutboundRows,
   mergePendingItems,
   selectThreads,
+  startVisit,
   waiting,
+  type Visit,
 } from "./scope";
 import { OpenTurnReader, type Thread } from "./shared";
 import {
   EnvironmentTasksObserver,
+  useQuestionCount,
   WorkspaceCoreProbe,
   WorkspaceReader,
   WorkspaceVcsObserver,
@@ -110,8 +117,8 @@ export default function Dashboard() {
   const [view, setView] = useState<View>("overview");
   const [selected, setSelected] = useState<string | null>(null);
   const [pastSearch, setPastSearch] = useState("");
-  // Answers he is writing, kept while he looks elsewhere. Gone once sent or when the app closes.
-  const [answers, setAnswers] = useState<Readonly<Record<string, AnswerDraft>>>({});
+  // Answers he is writing, kept until they are sent, also when the app closes.
+  const [answers, setAnswers] = useState(readDrafts);
   // What each open conversation ended on, by the run that ended it. Unknown until read.
   const [questions, setQuestions] = useState<Readonly<Record<string, string | null>>>({});
   // How far back each company's past is read, once he has asked for more.
@@ -129,6 +136,7 @@ export default function Dashboard() {
   const [lastVisit] = useState(() => readLastVisit());
   const [now, setNow] = useState(() => Date.now());
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [visits, setVisits] = useState<Readonly<Record<string, Visit>>>({});
   const chordRef = useRef(0);
   const dockRef = useRef<HTMLTextAreaElement | null>(null);
   const pageRef = useRef<HTMLDivElement | null>(null);
@@ -159,6 +167,9 @@ export default function Dashboard() {
       leave();
     };
   }, []);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- what he has written outlives the app
+  useEffect(() => writeDrafts(answers), [answers]);
 
   const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (event.metaKey || event.ctrlKey || event.altKey || isTypingTarget(event.target)) return;
@@ -309,6 +320,28 @@ export default function Dashboard() {
     });
   const globalQueue = queueFor(allSpaces, allDecisions);
   const queue = focused ? queueFor(spaces, decisions) : globalQueue;
+  // Taken once per company, when every connected machine has been read: the order he works down.
+  const read = allSpaces.length > 0 && allSpaces.every((space) => space.files !== undefined);
+  const visit = visits[effectiveFocus];
+  if (read && !visit && queue.items.length > 0) {
+    setVisits((old) => ({ ...old, [effectiveFocus]: startVisit(queue.items) }));
+  }
+  // The button shows the same number once the board is closed.
+  const questionCount = globalQueue.items.filter((item) => item.kind === "decision").length;
+  const checkouts = JSON.stringify(
+    allSpaces.map(({ groupKey, project: { environmentId, workspaceRoot } }) => ({
+      groupKey,
+      environmentId,
+      workspaceRoot,
+    })),
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the button outside this page reads both
+  useEffect(() => {
+    if (!read) return;
+    writeCheckouts(JSON.parse(checkouts));
+    useQuestionCount.setState({ count: questionCount });
+  }, [read, checkouts, questionCount]);
+  const desk = visit ? { ...queue, items: keepOrder(queue.items, visit) } : queue;
   const plans = mergeCompanyPlans(spaces);
   // Company is about one company, so it only exists once one is picked.
   const current: View = view === "company" && !focused ? "overview" : view;
@@ -534,7 +567,8 @@ export default function Dashboard() {
             ) : current === "needs" ? (
               <NeedsYou
                 plans={plans}
-                queue={queue}
+                queue={desk}
+                visit={visit}
                 selected={selected}
                 onSelect={setSelected}
                 onShown={() => pageRef.current?.scrollTo({ top: 0 })}
@@ -559,7 +593,7 @@ export default function Dashboard() {
                   setSentReceipts(markDecisionSent(groupKey, decision.id, decision.version));
                   setSaid(readSaid());
                   setNow(Date.now());
-                  const answered = queue.items.find((item) => item.key === from);
+                  const answered = desk.items.find((item) => item.key === from);
                   if (answered) {
                     setAnswers((old) => ({ ...old, [answerKey(answered)]: EMPTY_ANSWER }));
                   }
@@ -623,7 +657,7 @@ export default function Dashboard() {
                   ["C", gt`Comment on the company`],
                   ["J  K", gt`Next and previous question`],
                   ["B", gt`Why: the reasoning behind the open question`],
-                  ["⌘ Enter", gt`Send what you wrote`],
+                  ["Ctrl or ⌘ Enter", gt`Send what you wrote`],
                   ["G then O N P C", gt`Overview, Needs you, Past, Company`],
                   ["R", gt`Read everything again now`],
                 ] as const

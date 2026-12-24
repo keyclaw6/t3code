@@ -178,46 +178,59 @@ function EntryRow({ entry, showCompany }: { entry: Entry; showCompany: boolean }
           : entry.outcome === "answered"
             ? gt`You answered`
             : entry.kind === "out"
-              ? entry.row?.operation
+              ? entry.mail
                 ? gt`Email sent`
-                : gt`Went out`
+                : gt`Published`
               : entry.kind === "said"
                 ? gt`You commented`
                 : null;
   return (
     <li data-company={entry.groupKey} data-about={entry.title}>
-      <button
-        type="button"
-        aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
-        className="group flex w-full items-start gap-3 py-2 text-left hover:bg-foreground/5"
-      >
-        <Icon className={`mt-0.5 size-4 shrink-0 ${tint}`} aria-hidden />
-        <span className="min-w-0 flex-1">
-          <span className="block leading-snug">{entry.title}</span>
-          {(outcome || showCompany || (entry.note && entry.kind !== "result")) && (
-            <span className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">
-              {[showCompany && entry.companyName, outcome, trail(entry)]
-                .filter(Boolean)
-                .join(" · ")}
-              {entry.note && entry.kind !== "result" && (
-                <>
-                  {(showCompany || outcome) && ": "}
-                  {entry.outcome || entry.said ? `“${entry.note}”` : entry.note}
-                </>
-              )}
-            </span>
-          )}
-        </span>
-        <span className="shrink-0 text-xs leading-5 tabular-nums text-muted-foreground">
-          {entry.kind === "result" && entry.note && `${entry.note} · `}
-          {clockTime(entry.at)}
-        </span>
-        <ChevronRightIcon
-          className={`mt-0.5 size-4 shrink-0 text-muted-foreground transition-transform ${open ? "rotate-90" : ""}`}
-          aria-hidden
-        />
-      </button>
+      <div className="flex items-start gap-3">
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen((v) => !v)}
+          className="group flex min-w-0 flex-1 items-start gap-3 py-2 text-left hover:bg-foreground/5"
+        >
+          <Icon className={`mt-0.5 size-4 shrink-0 ${tint}`} aria-hidden />
+          <span className="min-w-0 flex-1">
+            <span className="block leading-snug">{entry.title}</span>
+            {(outcome || showCompany || (entry.note && entry.kind !== "result")) && (
+              <span className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">
+                {[showCompany && entry.companyName, outcome, !entry.cameOf && trail(entry)]
+                  .filter(Boolean)
+                  .join(" · ")}
+                {entry.note && entry.kind !== "result" && (
+                  <>
+                    {(showCompany || outcome) && ": "}
+                    {entry.outcome || entry.said ? `“${entry.note}”` : entry.note}
+                  </>
+                )}
+              </span>
+            )}
+            {entry.cameOf?.map((line) => (
+              <span key={line.what} className="mt-0.5 flex items-start gap-1.5 text-xs">
+                <CheckIcon className="mt-0.5 size-3 shrink-0 text-success" aria-hidden />
+                <span className="min-w-0">{line.what}</span>
+              </span>
+            ))}
+          </span>
+          <span className="shrink-0 text-xs leading-5 tabular-nums text-muted-foreground">
+            {entry.kind === "result" && entry.note && `${entry.note} · `}
+            {clockTime(entry.at)}
+          </span>
+          <ChevronRightIcon
+            className={`mt-0.5 size-4 shrink-0 text-muted-foreground transition-transform ${open ? "rotate-90" : ""}`}
+            aria-hidden
+          />
+        </button>
+      </div>
+      {entry.image && entry.space && (
+        <div className="mb-3 ml-7 h-24 w-40 overflow-hidden rounded-md border border-border [&_img]:h-24 [&_img]:w-40 [&_img]:object-cover [&_img]:object-top">
+          <Visual path={entry.image} label={entry.title} project={entry.space.project} compact />
+        </div>
+      )}
       {open && <EntryDetail entry={entry} />}
     </li>
   );
@@ -245,18 +258,18 @@ function MoreRows({ entries, showCompany }: { entries: readonly Entry[]; showCom
 function useQuietLine() {
   const gt = useGT();
   return (quiet: Quiet) => {
-    const names: Record<OperationKind | "run", string> = {
-      run: gt`agent runs`,
-      email: gt`emails`,
-      publish: gt`published`,
-      draft: gt`email drafts`,
-      file: gt`files`,
-      calendar: gt`calendar changes`,
-      tracker: gt`task updates`,
-      other: gt`other records`,
+    const names: Record<OperationKind | "run", readonly [one: string, many: string]> = {
+      run: [gt`agent run`, gt`agent runs`],
+      email: [gt`email`, gt`emails`],
+      publish: [gt`published`, gt`published`],
+      draft: [gt`email draft`, gt`email drafts`],
+      file: [gt`file`, gt`files`],
+      calendar: [gt`calendar change`, gt`calendar changes`],
+      tracker: [gt`task update`, gt`task updates`],
+      other: [gt`other record`, gt`other records`],
     };
     return Object.entries(quiet)
-      .map(([kind, count]) => `${count} ${names[kind as OperationKind | "run"]}`)
+      .map(([kind, n]) => `${n} ${names[kind as OperationKind | "run"][n === 1 ? 0 : 1]}`)
       .join(", ");
   };
 }
@@ -297,7 +310,8 @@ export function Past({
   const narrowed = filter !== "all" || query !== "";
   const shown = days
     .map((day) => ({ ...day, entries: day.entries.filter(wanted) }))
-    .filter((day) => day.entries.length > 0 || (!narrowed && Object.keys(day.quiet).length > 0));
+    // A day with nothing but background work tells him nothing.
+    .filter((day) => day.entries.length > 0);
   // Looking for something specific searches everything, not just the days on screen.
   const visible = narrowed ? shown : shown.slice(0, pages * DAYS_PER_PAGE);
   const moreRecords = spaces.some(({ files }) => files && files.shown < files.total);

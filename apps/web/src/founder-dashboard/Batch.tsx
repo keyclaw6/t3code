@@ -2,7 +2,15 @@ import { T, useGT } from "gt-react";
 import { CheckIcon, ChevronDownIcon, PencilIcon, Undo2Icon, XIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Button } from "~/components/ui/button";
-import { choiceLabel, isRecommended, type Piece, type PieceDraft, type PieceState } from "./board";
+import {
+  choiceLabel,
+  isRecommended,
+  whole,
+  type Piece,
+  type PieceDraft,
+  type PieceState,
+} from "./board";
+import { SinceLast } from "./Changes";
 import type { Workspace } from "./Dashboard";
 import { DecisionArtifactPreview, LIGHT_PREVIEW_STYLE, originalText } from "./DecisionArtifact";
 import {
@@ -148,14 +156,21 @@ export function BatchTiles({
             <div
               inert
               style={LIGHT_PREVIEW_STYLE}
-              className={`h-20 overflow-hidden bg-card text-foreground [&_img]:h-20 [&_img]:w-full ${
-                artifact?.type === "page" ? "[&_img]:object-contain" : "[&_img]:object-cover"
+              className={`h-20 overflow-hidden bg-card text-foreground [&_img]:w-full [&_img]:object-cover ${
+                artifact?.type === "page" ? "[&_img]:h-auto" : "[&_img]:h-20"
               }`}
             >
               {picture ? (
-                <Visual project={space.project} path={picture} label={piece.title} compact />
+                <>
+                  <Visual project={space.project} path={picture} label={piece.title} compact />
+                  {artifact?.type === "page" && (
+                    <p className="truncate px-2.5 pt-1.5 text-xs font-semibold">
+                      {artifact.publisher ?? piece.title}
+                    </p>
+                  )}
+                </>
               ) : (
-                <p className="px-2.5 py-2 text-2xs leading-snug whitespace-pre-line">
+                <p className="mx-2.5 mt-2 line-clamp-4 text-2xs leading-snug whitespace-pre-line">
                   {(piece.original?.body ?? piece.title).slice(0, 220)}
                 </p>
               )}
@@ -202,7 +217,17 @@ function Folded({
   if (!long) return children;
   return (
     <div onFocusCapture={() => setOpen(true)}>
-      <div className={open ? "" : "max-h-72 overflow-hidden mask-b-from-70%"}>{children}</div>
+      <div className={open ? "" : "relative max-h-72 overflow-hidden"}>
+        {children}
+        {!open && (
+          // In the paper's own colour: a preview is light, whatever theme the board has.
+          <div
+            aria-hidden
+            style={LIGHT_PREVIEW_STYLE}
+            className="pointer-events-none absolute inset-x-0 bottom-0 h-16 rounded-b-lg bg-linear-to-t from-card to-transparent"
+          />
+        )}
+      </div>
       {!all && (
         <Button
           size="xs"
@@ -225,6 +250,7 @@ export function BatchPieces({
   pieces,
   states,
   drafts,
+  seen,
   companyName,
   space,
   disabled,
@@ -235,6 +261,8 @@ export function BatchPieces({
   pieces: readonly BatchPiece[];
   states: readonly PieceState[];
   drafts: Readonly<Record<string, PieceDraft>>;
+  /** Each text as it was when he last answered. */
+  seen: Readonly<Record<string, string>>;
   companyName: string;
   space: Workspace;
   disabled: boolean;
@@ -332,6 +360,9 @@ export function BatchPieces({
               )}
             </div>
 
+            {piece.original && !draft?.out && state !== "edited" && (
+              <SinceLast before={seen[piece.key]} after={whole(piece.original, undefined)} />
+            )}
             {draft?.out ? (
               <input
                 type="text"

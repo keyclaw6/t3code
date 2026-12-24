@@ -5,11 +5,12 @@ import {
   type ScheduledTask,
 } from "@t3tools/contracts";
 import { useEffect, useEffectEvent, useRef } from "react";
+import { create } from "zustand";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { projectEnvironment } from "~/state/projects";
 import { useEnvironmentQuery } from "~/state/query";
 import { serverEnvironment } from "~/state/server";
-import { useEnvironmentScope } from "~/state/session";
+import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
 import { vcsEnvironment } from "~/state/vcs";
 import {
   extractCopySection,
@@ -36,7 +37,8 @@ import {
   type Outbound,
   type Pending,
 } from "./records";
-import { decisionPage, planOperationReads, type Project } from "./scope";
+import { readCheckouts, readSentReceipts, readSnoozes, type Checkout } from "./local";
+import { decisionPage, planOperationReads, waitingQuestions, type Project } from "./scope";
 
 const HAPPENED = "board/happened.md";
 const RULES = "board/rules.md";
@@ -52,7 +54,8 @@ const VISION = "VISION.md";
 const DEPARTMENTS = "departments";
 const DECISIONS = "decisions";
 const PENDING = "board/pending";
-const DECISION_LIMIT = 60;
+/** Far above what a company keeps, so an old question never makes room for newer finished ones. */
+const DECISION_LIMIT = 400;
 const options = { refresh: true, reportFailure: false, reportDefect: false };
 
 export interface ResolvedCopySection {
@@ -135,6 +138,8 @@ async function list(project: Project, directoryPath: string) {
   return result.value.entries;
 }
 
+const HOLDS_A_SECRET = /(?:credential|secret|password|token|key|auth[-_.]?code)/i;
+
 async function listMatchingPaths(
   project: Project,
   dir: string,
@@ -146,7 +151,8 @@ async function listMatchingPaths(
       if (kind !== "file" || !path.startsWith(dir + "/")) return [];
       const name = path.slice(dir.length + 1);
       return pattern.test(name) &&
-        !/(?:credential|secret|password|token|key|auth[-_.]?code)/i.test(name)
+        // A question about a key is still his to answer, and the file holds only the question.
+        (dir === DECISIONS || !HOLDS_A_SECRET.test(name))
         ? [path]
         : [];
     });
@@ -219,7 +225,7 @@ async function loadBase(project: Project, signal: AbortSignal): Promise<BaseSnap
 
   signal.throwIfAborted();
   const jsonRe = /^[\w-][\w.-]*\.json$/i;
-  const mdRe = /^[\w-][\w.-]*\.md$/i;
+  const mdRe = /^[^.][^/\\]*\.md$/i;
   const [asks, allOperations, allDecisions, missionPaths, deptEntries] = await Promise.all([
     listMatchingPaths(project, PENDING, jsonRe, errors),
     listMatchingPaths(project, OPERATIONS, jsonRe, errors),
@@ -426,6 +432,53 @@ function assembleFiles(
     total: base.allOperations.length,
     shown: page.length,
   };
+}
+
+/** Questions waiting in the companies' files, for the board's button while the board is closed. */
+export const useQuestionCount = create<{ readonly count: number }>(() => ({ count: 0 }));
+
+async function countQuestions(checkouts: readonly Checkout[]): Promise<number> {
+  const found: { readonly groupKey: string; readonly decision: ParsedDecision }[] = [];
+  for (const checkout of checkouts) {
+    const project = checkout as unknown as Project;
+    const paths = await listMatchingPaths(project, DECISIONS, /^[^.][^/\\]*\.md$/i, new Set());
+    for (const path of paths) {
+      const contents = await read(project, path).catch(() => null);
+      if (contents === null) continue;
+      found.push({ groupKey: checkout.groupKey, decision: parseDecisionFile(path, contents) });
+    }
+  }
+  return waitingQuestions(found, readSnoozes(), readSentReceipts()).length;
+}
+
+/** Keeps the count current every few minutes, so a new question shows before he opens the board. */
+export function QuestionWatch() {
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the companies' files are external state
+  useEffect(() => {
+    let stopped = false;
+    const run = () => {
+      const checkouts = readCheckouts().filter(({ environmentId }) =>
+        readEnvironmentScope(environmentId as EnvironmentId, AuthFilesystemReadScope),
+      );
+      if (document.hidden || !checkouts.length) return;
+      countQuestions(checkouts).then(
+        (count) => {
+          if (!stopped) useQuestionCount.setState({ count });
+        },
+        // A machine that does not answer leaves the last count standing.
+        () => {},
+      );
+    };
+    run();
+    const timer = setInterval(run, 5 * 60_000);
+    document.addEventListener("visibilitychange", run);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", run);
+    };
+  }, []);
+  return null;
 }
 
 export function WorkspaceReader({

@@ -11,6 +11,7 @@ import { environmentProjects } from "~/state/projects";
 import { liveShellEnvironmentIdsAtom } from "~/state/shell";
 import { environmentThreadShells } from "~/state/threads";
 import { COMPANY, selectThreads, waiting } from "./scope";
+import { QuestionWatch, useQuestionCount } from "./workspace";
 
 export const FounderPage = lazy(() => import("./Dashboard"));
 
@@ -42,15 +43,18 @@ export function FounderButton({
   const projects = useAtomValue(environmentProjects.projectsAtom).filter(
     (p) => !p.archivedAt && !p.isScratch,
   );
-  const count = useAtomValue(
+  const requests = useAtomValue(
     environmentThreadShells.quietThreadShellsAtom,
     (threads) => selectThreads(threads.filter(waiting), projects, live).length,
   );
+  const questions = useQuestionCount((state) => state.count);
+  const count = requests + questions;
   return (
     <Item
       label={gt`Founder Dashboard`}
       icon={
         <>
+          <QuestionWatch />
           <PanelsTopLeftIcon />
           {count > 0 && (
             <span className="absolute -top-0.5 -right-0.5 min-w-3.5 rounded-full bg-primary px-0.5 text-center text-3xs leading-3.5 font-semibold text-primary-foreground">

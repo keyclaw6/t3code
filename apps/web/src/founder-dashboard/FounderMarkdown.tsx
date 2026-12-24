@@ -8,6 +8,7 @@ import { MarkdownMermaidCodeBlock } from "~/components/chat/MarkdownMermaidCodeB
 import { createMarkdownRenderer } from "~/components/chat/markdownRenderer";
 import { useRenderedAppearance } from "~/hooks/useTheme";
 import { parseVisualFence, type VisualBlock } from "./decisions";
+import { PictureView } from "./Pictures";
 import type { Project } from "./scope";
 import { Visual } from "./shared";
 
@@ -64,7 +65,7 @@ function resolveDocumentImagePath(
 function safeUrlTransform(url: string): string {
   const trimmed = url.trim();
   if (!trimmed) return "";
-  if (/^(?:https?:|mailto:|#)/i.test(trimmed)) return trimmed;
+  if (/^(?:https?:|mailto:|tel:|#)/i.test(trimmed)) return trimmed;
   if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) return "";
   return trimmed;
 }
@@ -105,23 +106,14 @@ function VisualBlockView({ block }: { block: VisualBlock }) {
 
   if (block.kind === "bars") {
     return (
-      <div
-        className="my-3 space-y-2.5 rounded-lg border border-border/80 bg-muted/20 p-3.5"
-        data-founder-visual="bars"
-      >
+      <div className="my-3 space-y-2.5" data-founder-visual="bars">
         {block.rows.map((row) => {
           const pct = Math.max(0, Math.min(100, Math.round((row.value / row.max) * 100)));
           return (
             <div key={row.label} className="space-y-1">
               <div className="flex items-baseline justify-between gap-2 text-xs">
                 <span className="font-medium text-foreground">{row.label}</span>
-                <span
-                  className={`tabular-nums ${
-                    pct === 0 ? "font-medium text-warning" : "text-muted-foreground"
-                  }`}
-                >
-                  {row.display}
-                </span>
+                <span className="tabular-nums text-muted-foreground">{row.display}</span>
               </div>
               <div
                 className="h-2 w-full overflow-hidden rounded-full bg-foreground/15 ring-1 ring-inset ring-foreground/15"
@@ -152,10 +144,7 @@ function VisualBlockView({ block }: { block: VisualBlock }) {
       return { row, key: `${n}:${base}` };
     });
     return (
-      <ol
-        className="my-3 space-y-2 rounded-lg border border-border/80 bg-muted/20 p-3.5"
-        data-founder-visual="timeline"
-      >
+      <ol className="my-3 space-y-2" data-founder-visual="timeline">
         {keyedRows.map(({ row, key }) => {
           const Icon =
             row.status === "done"
@@ -190,12 +179,29 @@ function VisualBlockView({ block }: { block: VisualBlock }) {
     );
   }
 
+  if (block.kind !== "compare") {
+    return (
+      <div className="my-3 rounded-lg border border-border/80 p-4" data-founder-visual={block.kind}>
+        <PictureView picture={block} />
+      </div>
+    );
+  }
+
   const headerCounts = new Map<string, number>();
   const keyedHeaders = block.headers.map((header) => {
     const n = (headerCounts.get(header) ?? 0) + 1;
     headerCounts.set(header, n);
     return { header, key: `${n}:${header}` };
   });
+  // A column of figures lines up on the right, so he can compare them down the page.
+  const numeric = new Set(
+    block.headers.flatMap((_, column) =>
+      column > 0 &&
+      block.rows.every((row) => /^[-+~€$]?\s?\d[\d.,\s]*\D{0,5}$/.test(row[column] ?? ""))
+        ? [column]
+        : [],
+    ),
+  );
   const rowCounts = new Map<string, number>();
   const keyedRows = block.rows.map((row) => {
     const base = row.join("|");
@@ -206,7 +212,7 @@ function VisualBlockView({ block }: { block: VisualBlock }) {
       const ck = `${keyedHeaders[cIdx]?.key ?? cIdx}:${cell}`;
       const cn = (cellCounts.get(ck) ?? 0) + 1;
       cellCounts.set(ck, cn);
-      return { cell, isFirst: cIdx === 0, key: `${cn}:${ck}` };
+      return { cell, isFirst: cIdx === 0, right: numeric.has(cIdx), key: `${cn}:${ck}` };
     });
     return { key: `${n}:${base}`, cells };
   });
@@ -219,12 +225,12 @@ function VisualBlockView({ block }: { block: VisualBlock }) {
       <table className="w-full border-collapse text-left text-xs">
         <thead>
           <tr className="border-b border-border/80 bg-muted/35">
-            {keyedHeaders.map(({ header, key }) => {
+            {keyedHeaders.map(({ header, key }, column) => {
               const recommended = /\(recommended\)/i.test(header);
               return (
                 <th
                   key={key}
-                  className={`px-3 py-2 font-semibold ${recommended ? "text-foreground" : "text-muted-foreground"}`}
+                  className={`px-3 py-2 font-semibold ${recommended ? "text-foreground" : "text-muted-foreground"} ${numeric.has(column) ? "text-right" : ""}`}
                 >
                   {header}
                 </th>
@@ -238,7 +244,7 @@ function VisualBlockView({ block }: { block: VisualBlock }) {
               {row.cells.map((cell) => (
                 <td
                   key={cell.key}
-                  className={`px-3 py-2 leading-relaxed ${cell.isFirst ? "font-medium text-foreground" : "text-muted-foreground"}`}
+                  className={`px-3 py-2 leading-relaxed text-foreground ${cell.isFirst ? "font-medium" : ""} ${cell.right ? "text-right tabular-nums" : ""}`}
                 >
                   {cell.cell}
                 </td>

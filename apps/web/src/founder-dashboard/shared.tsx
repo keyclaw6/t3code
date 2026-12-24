@@ -280,7 +280,10 @@ export function SendState({
       {status === "readonly" ? (
         <T>This connection is read only.</T>
       ) : status === "failed" ? (
-        <T>Not confirmed. Check the conversation before you send again.</T>
+        <span>
+          <T>Not confirmed. Check the conversation before you send again.</T>{" "}
+          {thread && <OpenThread thread={thread} title={thread.title} inline />}
+        </span>
       ) : status === "sent" && thread ? (
         <span className="inline-flex items-center gap-1">
           <CheckIcon className="size-3.5 text-success" />

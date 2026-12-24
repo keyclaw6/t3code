@@ -38,6 +38,8 @@ import { cardVersionKey } from "./local";
 import { parseAuthority, parseOperation, parseOutbound, parsePending, parsePlan } from "./records";
 import {
   buildAttentionQueue,
+  keepOrder,
+  startVisit,
   decisionPage,
   mergeCompanyOverviews,
   mergeDecisions,
@@ -50,6 +52,7 @@ import {
   selectActiveJobs,
   selectThreads,
   waiting,
+  waitingQuestions,
 } from "./scope";
 
 const at = "2026-12-19T10:00:00Z";
@@ -891,6 +894,10 @@ describe("v2 decisions, live timers, blob receipts & provenance merge", () => {
     expect(danishQuoted).toBe("Første linje med æøå.\nAnden linje.\n");
     expect(await gitTextBlobId(danishQuoted!)).toBe("5da27903c5f9f73c4502dd3f6de92da13819b920");
 
+    // A reply with the earlier mail quoted under it is one text. All of it is what he approves.
+    const reply = "To: pia@example.dk\nSubject: Re: Net\n\nHej Pia\n\n> Hvornår kan I?\n";
+    expect(extractCopySection(`# Q\n\n## Mail\n${reply}`, "Mail")).toBe(reply);
+
     const plainSection = extractCopySection(
       "# Queue\n\n## Draft\nHello world\nSecond line\n",
       "Draft",
@@ -1322,10 +1329,24 @@ describe("v2 decisions, live timers, blob receipts & provenance merge", () => {
     const errand = mkEntry("d-errand", { kind: "errand", readyAt: "2026-12-19T08:00:00Z" });
     const prepared = mkEntry("d-prepared", { status: "prepared" });
     const conflicted = { ...mkEntry("d-conflict", {}), conflict: [] };
+    // One machine has closed it and another still asks.
+    const halfClosed = {
+      ...mkEntry("d-half", { status: "decided" }),
+      conflict: [{ env: "asus", space: prepared.space, decision: dueSoon.decision, vcs: null }],
+    };
 
     const queueSingle = buildAttentionQueue({
       spaces: [],
-      decisions: [bareUrgent, errand, blockerP2, blockerP1, dueSoon, prepared, conflicted],
+      decisions: [
+        bareUrgent,
+        errand,
+        blockerP2,
+        blockerP1,
+        dueSoon,
+        prepared,
+        conflicted,
+        halfClosed,
+      ],
       pending: [],
       tasksByEnv: {},
       offlineEnvs: new Map(),
@@ -1337,7 +1358,11 @@ describe("v2 decisions, live timers, blob receipts & provenance merge", () => {
 
     // An agent calling its own post urgent changes nothing; only a real date does.
     expect(queueSingle.prepared).toHaveLength(1);
-    expect(queueSingle.broken.map((entry) => entry.decision.id)).toEqual(["d-conflict"]);
+    expect(queueSingle.broken.map((entry) => entry.decision.id)).toEqual(["d-conflict", "d-half"]);
+    // The button counts from the files alone: the first copy of a question speaks.
+    const inFiles = [halfClosed, dueSoon, dueSoon, prepared, errand, blockerP1];
+    const hidden = { [cardVersionKey("g-k", "d-errand", 1)]: now };
+    expect(waitingQuestions(inFiles, hidden, {})).toEqual(["g-k:d-due", "g-k:d-block-p1"]);
     expect(
       queueSingle.items.map(
         (i) => `${i.need}:${i.kind === "decision" ? i.entry.decision.id : i.key}`,
@@ -1395,6 +1420,45 @@ describe("v2 decisions, live timers, blob receipts & provenance merge", () => {
     expect(queueAll.items.map((i) => (i.kind === "decision" ? i.entry.decision.id : ""))).toEqual([
       "d-block-p1",
       "d-block-p2",
+    ]);
+
+    // While he works down it, the list stays as he found it. Only what he answered is gone.
+    const listed = (
+      key: string,
+      need: "decide" | "approve" | "do",
+      first = false,
+      urgent = false,
+    ) => ({
+      key,
+      need,
+      first,
+      urgent,
+    });
+    const found = [
+      listed("vat", "do", true, true),
+      listed("letter", "approve", true),
+      listed("call", "do", true),
+      listed("meeting", "decide"),
+      listed("posts", "approve"),
+      listed("texts", "approve"),
+    ];
+    const arrived = [
+      listed("meeting", "decide", true),
+      listed("letter", "approve", true),
+      listed("call", "do", true),
+      listed("new", "decide"),
+      listed("due", "decide", true, true),
+      listed("texts", "approve"),
+      listed("posts", "approve"),
+    ];
+    expect(keepOrder(arrived, startVisit(found)).map((i) => [i.key, i.first])).toEqual([
+      ["letter", true],
+      ["call", true],
+      ["due", true],
+      ["meeting", false],
+      ["new", false],
+      ["posts", false],
+      ["texts", false],
     ]);
 
     // What he hid or answered comes back when its time is up, also while the board stays open.

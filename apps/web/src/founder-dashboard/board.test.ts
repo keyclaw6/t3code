@@ -2,6 +2,7 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/model
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 import {
+  besidesPictures,
   buildPast,
   bunch,
   choiceLabel,
@@ -9,6 +10,7 @@ import {
   dayOffset,
   EMPTY_ANSWER,
   errandSteps,
+  findPictures,
   findVisual,
   firstProse,
   formatFeedback,
@@ -20,12 +22,11 @@ import {
   planDate,
   readAnswer,
   readBatch,
-  sharesSubject,
   shorten,
   type PastEntry,
   type PieceDraft,
 } from "./board";
-import { parseDecisionFile } from "./decisions";
+import { parseDecisionFile, parseVisualFence } from "./decisions";
 import { buildAttentionQueue, findOpenTurns } from "./scope";
 
 describe("the board's own reading", () => {
@@ -48,6 +49,25 @@ describe("the board's own reading", () => {
     ]);
   });
 
+  it("keeps what a plan section says beside its figures and drawings", () => {
+    const pulse = [
+      "```visual kpi",
+      "Customers | 0",
+      "```",
+      "Most of it went\nin November.",
+      "",
+      "```visual trend",
+      "Day | Kroner",
+      "1 Nov | 10",
+      "2 Nov | 4",
+      "```",
+      "",
+      "No revenue is booked.",
+    ].join("\n");
+    expect(besidesPictures(pulse)).toBe("No revenue is booked.");
+    expect(besidesPictures(null)).toBe("");
+  });
+
   it("says whose move a bottleneck is, and leaves an unfamiliar section to be shown as written", () => {
     const blockers = parseBlockers(
       [
@@ -62,12 +82,14 @@ describe("the board's own reading", () => {
         detail: "Releasing 0.1.69 is paused.",
         unblocks: "Your go-ahead.",
         owner: "you",
+        question: null,
       },
       {
         title: "Nobody outside has tried it",
         detail: "No tester yet.",
         unblocks: "More guides.",
         owner: "agents",
+        question: null,
       },
     ]);
     expect(parseBlockers("1. **Page:** no logo. Unblocks: your yes.")).toMatchObject([
@@ -78,6 +100,16 @@ describe("the board's own reading", () => {
     ).toMatchObject([{ detail: "It unblocks the work.", owner: "you" }]);
     expect(parseBlockers("Cash is short.")).toBeNull();
     expect(parseBlockers("1. No bold lead here.")).toBeNull();
+    const owners = parseBlockers(
+      "1. **The grid is full:** wait. *Unblocks (others):* the next round.\n" +
+        "2. **Opening waits:** you chose to. *Unblocks (on hold):* your word.\n" +
+        "3. **Terms:** open. *Unblocks:* your answer to [the lawyers](../decisions/2026-12-20-brief.md).",
+    );
+    expect(owners?.map(({ owner, question }) => [owner, question])).toEqual([
+      ["others", null],
+      ["hold", null],
+      ["you", "2026-12-20-brief"],
+    ]);
   });
 
   it("places plan dates in the nearest year and counts whole days", () => {
@@ -160,16 +192,34 @@ describe("the board's own reading", () => {
       expect(read({ choice: "Vent" }).outcome).toBeUndefined();
     });
 
-    it("never approves in the same breath as a no or a wait, whatever he wrote before", () => {
+    it("never approves in the same breath as a no, whatever he wrote before", () => {
       const rewrite = { ...wrote("Husk at bogføre."), showAgain: true };
-      for (const choice of ["Drop", "Vent"]) {
-        const answer = read({ ...rewrite, choice, comment: "Ikke relevant." });
-        expect(answer.text).toBe(`${choice}\nIkke relevant.`);
-        expect(answer).toMatchObject({ rewriting: false, hasRewrite: false, again: false });
-      }
-      expect(read({ ...rewrite, choice: "Drop" }).outcome).toBe("rejected");
+      const answer = read({ ...rewrite, choice: "Drop", comment: "Ikke relevant." });
+      expect(answer.text).toBe("Drop\nIkke relevant.");
+      expect(answer).toMatchObject({ rewriting: false, hasRewrite: false, again: false });
+      expect(answer.outcome).toBe("rejected");
       // Changing his mind back brings the rewrite with it.
       expect(read({ ...rewrite, choice: "Ret tekst" }).text).toContain("Husk at bogføre.");
+    });
+
+    it("sends another choice and his changes together, and approves neither", () => {
+      const both = read({ choice: "1: Tag bilagene ud (anbefalet)", ...wrote("Husk at bogføre.") });
+      expect(both.text).toBe(
+        "Tag bilagene ud\nUse my changes to the text as well:\n\nHusk at bogføre.\n",
+      );
+      expect(both).toMatchObject({ hasRewrite: true, needsWords: false, outcome: undefined });
+      expect(read({ choice: "Vent", ...wrote("Ny"), showAgain: true }).text).toContain(
+        "as well, and show me the finished version before it goes out:",
+      );
+    });
+
+    it("can see it again after a yes with a comment, and then it is no yes yet", () => {
+      const yes = { choice: "Godkendt", comment: "Uden udråbstegn." };
+      expect(read(yes)).toMatchObject({ canAskAgain: true, text: "Godkendt\nUden udråbstegn." });
+      expect(read({ ...yes, showAgain: true }).text).toBe(
+        "Uden udråbstegn.\nShow me the new version before it goes out.",
+      );
+      expect(read({ choice: "Godkendt" }).canAskAgain).toBe(false);
     });
 
     it("sends his own wording as the approved text, or asks to see it again", () => {
@@ -251,6 +301,62 @@ describe("the board's own reading", () => {
     });
   });
 
+  it("draws a plan's pictures under the sentence above each, and refuses one with a row that is off", () => {
+    const plan = [
+      "Four cabinets run.",
+      "",
+      "```visual units",
+      "Place | Runs | Possible | Waits for",
+      "Brædstrup | 4 | 0 | others: Energinet",
+      "EcoPark | 0 | 3 | you: the mail",
+      "```",
+      "",
+      "```visual kpi",
+      "Customers | 1",
+      "```",
+      "",
+      "Fewer click.",
+      "",
+      "```visual trend",
+      "Day | Shown | Clicks",
+      "30 Dec | 32 | 0",
+      "2 Jan | 317 | 2",
+      "```",
+    ].join("\n");
+    const drawn = findPictures(plan);
+    expect(drawn.map(({ says, picture }) => [says, picture.kind])).toEqual([
+      ["Four cabinets run.", "units"],
+      ["Fewer click.", "trend"],
+    ]);
+    expect(drawn[0]!.picture).toMatchObject({
+      states: ["Runs", "Possible"],
+      rows: [
+        { label: "Brædstrup", counts: [4, 0], mover: "others", waits: "Energinet" },
+        { label: "EcoPark", counts: [0, 3], mover: "you" },
+      ],
+    });
+    const parse = (kind: string, ...lines: string[]) => parseVisualFence(kind, lines.join("\n"));
+    expect(parse("units", "Place | Runs | Waits for", "A | four | you: x")).toBeNull();
+    expect(parse("trend", "Day | Shown", "1 Dec | 1,530", "2 Dec | 2")).toBeNull();
+    expect(parse("funnel", "Shown | 1530", "Clicked | 2 | 1 in 765")).toMatchObject({
+      rows: [{ value: 1530 }, { value: 2, note: "1 in 765" }],
+    });
+    expect(parse("budget", "In the bank | 1970 | kr.", "VAT | 2316")).toMatchObject({
+      unit: "kr.",
+      have: { value: 1970 },
+      rows: [{ value: 2316 }],
+    });
+  });
+
+  it("reads a picture beside a result's link, or instead of it", () => {
+    const [both, only] = parseHappened(
+      "- 2026-12-24 09:00 | Website | Live. | https://a.dk/x ![The page](board/media/x.webp)\n" +
+        "- 2026-12-24 08:00 | Website | Ready. | ![The page](board/media/y.webp)",
+    );
+    expect(both).toMatchObject({ link: "https://a.dk/x", image: "board/media/x.webp" });
+    expect(only).toMatchObject({ link: null, image: "board/media/y.webp" });
+  });
+
   it("folds a day's series from one team behind its newest, and leaves the rest alone", () => {
     const line = (note: string, title: string, kind: "result" | "out" = "result") =>
       ({ key: title, kind, groupKey: "k", note, title }) as unknown as PastEntry<never, never>;
@@ -327,6 +433,9 @@ describe("the board's own reading", () => {
         outcome: "edited",
         summary: "Yes to 2, yes to 1 with a comment.",
       });
+      const again = readBatch({ ...EMPTY_ANSWER, notes: [note], showAgain: true }, posts, "yes");
+      expect(again.text).toMatch(/^Yes to 2, 1 to change\./);
+      expect(again.text).toContain("- demo: change it as I say here, and show it to me again");
       const all = [...posts, { key: "later", original: null, choices: ["Ja (anbefalet)", "Nej"] }];
       const pieces = {
         later: { choice: "Ja (anbefalet)" },
@@ -362,17 +471,6 @@ describe("the board's own reading", () => {
     });
   });
 
-  it("matches an obstacle to the questions it is about, not to the company's name", () => {
-    const blocker = {
-      title: "Facebook and LinkedIn are standing still",
-      detail: "Klarkladde has no posts yet.",
-    };
-    const about = (question: string) => sharesSubject(blocker, question, "Klarkladde");
-    expect(about("LinkedIn-siden: må vi oprette den?")).toBe(true);
-    expect(about("Næste opslag facebook")).toBe(true);
-    expect(about("Du får ikke mail, når Klarkladdes hukommelse er nede")).toBe(false);
-  });
-
   it("writes one self-contained message per company for his comments", () => {
     const message = formatFeedback({
       actor: "Kristian Bilstrup",
@@ -383,6 +481,14 @@ describe("the board's own reading", () => {
     expect(message).toMatch(/^Board feedback from Kristian Bilstrup \(Klarkladde\)/);
     expect(message).toContain("On Goals:\n> 0 / 1\nMake it 3.");
     expect(message).toContain("pass it to the lead");
+  });
+
+  it("drops the number of a choice, and never an amount or a date he chooses", () => {
+    expect(
+      ["1: Tag bilagene ud (anbefalet)", "2. Vent", "1 mio. euro, op til 5", "5. januar"].map(
+        choiceLabel,
+      ),
+    ).toEqual(["Tag bilagene ud", "Vent", "1 mio. euro, op til 5", "5. januar"]);
   });
 
   it("marks the choice the agents recommend, from its own words or its table row", () => {
@@ -538,6 +644,49 @@ describe("whose turn it is, and what happened", () => {
       [[["result", "Marketing"]], { file: 1, run: 1 }],
       [[["decided", "Fjern det med demo"]], {}],
     ]);
+  });
+
+  it("shows only what is known to have gone out, and what came of an answer", () => {
+    const home = space(
+      [],
+      "- 2026-12-23 11:11 | Marketing | The post is on Facebook. | https://fb.com/1 decisions/first-post.md",
+    );
+    const review = {
+      version: 1,
+      outcome: "unchanged",
+      by: "Kristian Bilstrup",
+      at: "2026-12-22T12:00:00Z",
+    };
+    const sent = (id: string, target: string, status: string) => ({
+      space: home,
+      thread: undefined,
+      row: {
+        type: "operation",
+        ref: id,
+        at: "2026-12-23T08:00:00Z",
+        lane: "",
+        state: status,
+        operation: { id, target, status, updated_at: "2026-12-23T08:00:00Z" },
+      },
+    });
+    const entries = buildPast<Space>({
+      spaces: [home],
+      decisions: [decision(home, "first-post", { status: "decided", reviews: [review] })],
+      outbound: [
+        sent("maybe", "GMAIL_SEND_EMAIL via gmail", "uncertain"),
+        sent("mail", "GMAIL_SEND_EMAIL via gmail", "verified"),
+        sent("site", "WEBSITE deploy", "verified"),
+      ],
+      said: [],
+    }).flatMap((day) => day.entries);
+    expect(
+      entries.filter(({ kind }) => kind === "out").map(({ row, mail }) => [row?.ref, mail]),
+    ).toEqual([
+      ["mail", true],
+      ["site", false],
+    ]);
+    const answer = entries.find(({ kind }) => kind === "decided");
+    expect(answer?.cameOf?.map(({ what }) => what)).toEqual(["The post is on Facebook."]);
   });
 
   it("counts an open conversation only when its agent ended on a question", () => {
