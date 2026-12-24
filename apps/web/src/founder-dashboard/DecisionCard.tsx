@@ -594,11 +594,12 @@ export function DecisionCard({
       const said = [
         all === "no" && gt`no to all`,
         yes > 0 && gt`${{ n: yes }} yes`,
-        noted > 0 && gt`${{ n: noted }} with a comment`,
+        noted > 0 &&
+          (total.again ? gt`${{ n: noted }} to change` : gt`${{ n: noted }} with a comment`),
         edited > 0 && gt`${{ n: edited }} with my wording`,
         picked > 0 && gt`${{ n: picked }} answered`,
         out > 0 && gt`${{ n: out }} left out`,
-        draft.comment.trim() && gt`your comment`,
+        draft.comment.trim() && !total.again && gt`your comment`,
       ].filter(Boolean);
       if (total.again) said.push(gt`then show me again`);
       return said.length ? gt`Send: ${{ what: said.join(", ") }}` : gt`Send`;
@@ -1105,6 +1106,12 @@ export function DecisionCard({
                 {!targetThread ? (
                   <p className={muted}>
                     <T>This company has no conversation to send it to yet.</T>
+                  </p>
+                ) : draft.status === "failed" &&
+                  draft.thread &&
+                  draft.thread.threadId !== targetThread.id ? (
+                  <p className="text-xs leading-relaxed text-warning" role="status">
+                    {gt`Not confirmed, and the conversation it went to is gone. Sending again goes to “${{ thread: targetThread.title }}”.`}
                   </p>
                 ) : (
                   <SendState status={canSend ? draft.status : "readonly"} thread={targetThread} />

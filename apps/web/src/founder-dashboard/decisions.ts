@@ -513,9 +513,46 @@ function textBeforeHeading(text: string, level: number): string {
 const RASTER_RE =
   /`([^`\s]+\/[^`\s]+\.(?:png|jpe?g|gif|webp|avif))`|!\[[^\]]*\]\(([^)\s]+\.(?:png|jpe?g|gif|webp|avif))\)/gi;
 
-function extractMediaPaths(text: string): string[] {
+/** Where a picture in a text lies: counted from the text's own folder, as Markdown does. */
+export function resolveDocumentImagePath(
+  rawSrc: string | undefined,
+  documentPath: string | undefined,
+): string | null {
+  if (!rawSrc) return null;
+  const trimmed = rawSrc.trim();
+  if (!trimmed) return null;
+  if (/^https:\/\//i.test(trimmed)) return trimmed;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed) || trimmed.startsWith("/") || trimmed.includes("\\")) {
+    return null;
+  }
+  const baseParts = documentPath ? documentPath.split("/").slice(0, -1) : [];
+  const combined = [...baseParts, ...trimmed.split("/")];
+  const resolved: string[] = [];
+  for (const part of combined) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      if (resolved.length === 0) return null;
+      resolved.pop();
+      continue;
+    }
+    resolved.push(part);
+  }
+  const joined = resolved.join("/");
+  if (
+    !joined ||
+    /(?:credential|secret|password|token|\.key$|\.pem$)/i.test(joined) ||
+    !/\.(?:png|jpe?g|gif|webp|avif)$/i.test(joined)
+  ) {
+    return null;
+  }
+  return joined;
+}
+
+function extractMediaPaths(text: string, documentPath?: string): string[] {
   const stripped = text.replace(/~~[\s\S]*?~~/g, "");
-  const found = [...stripped.matchAll(RASTER_RE)].map((m) => (m[1] ?? m[2])!);
+  const found = [...stripped.matchAll(RASTER_RE)].flatMap(
+    (m) => m[1] ?? (documentPath ? resolveDocumentImagePath(m[2], documentPath) : m[2]) ?? [],
+  );
   return [...new Set(found)].filter(safeRepoPath).slice(0, 8);
 }
 
@@ -867,7 +904,7 @@ function parseV2Decision(
     return ok;
   });
   const distinctImages = [
-    ...new Set([...listedImages, ...itemImages, ...extractMediaPaths(layer0)]),
+    ...new Set([...listedImages, ...itemImages, ...extractMediaPaths(layer0, path)]),
   ];
   // Eight pictures for one question, or for each piece of a campaign.
   const imageLimit = 8 * Math.max(1, meta.items?.length ?? 1);
@@ -1834,6 +1871,8 @@ const MAX_DOTS = 6;
 
 const plainNumber = (cell: string | undefined): number | null =>
   cell !== undefined && /^\d+(?:\.\d+)?$/.test(cell) ? Number(cell) : null;
+const wholeNumber = (cell: string | undefined): number | null =>
+  cell !== undefined && /^\d+$/.test(cell) ? Number(cell) : null;
 
 /** The kinds that draw a state. Each reads like the table it is, and is refused whole if a row is off. */
 function parsePicture(kind: string, rows: readonly string[][]): Picture | null {
@@ -1841,12 +1880,12 @@ function parsePicture(kind: string, rows: readonly string[][]): Picture | null {
     const [head, ...places] = rows;
     if (!head || head.length < 3 || head.length > 5 || !places.length) return null;
     const parsed = places.map((cells) => {
-      const counts = cells.slice(1, -1).map(plainNumber);
+      const counts = cells.slice(1, -1).map(wholeNumber);
       const said = /^(you|agents|others)\s*:\s*(.+)$/i.exec(cells.at(-1) ?? "");
       const total = counts.reduce<number>((sum, n) => sum + (n ?? 0), 0);
       return cells.length === head.length &&
         cells[0] &&
-        counts.every((n) => n !== null && Number.isInteger(n)) &&
+        counts.every((n) => n !== null) &&
         total <= MAX_UNITS
         ? {
             label: cells[0],
@@ -1865,12 +1904,11 @@ function parsePicture(kind: string, rows: readonly string[][]): Picture | null {
     if (!head || head.length < 2 || head.length > 3 || !head[1] || points.length < 2) return null;
     const parsed = points.map((cells) => {
       const value = plainNumber(cells[1]);
-      const dots = head.length === 3 ? plainNumber(cells[2]) : 0;
+      const dots = head.length === 3 ? wholeNumber(cells[2]) : 0;
       return cells.length === head.length &&
         cells[0] &&
         value !== null &&
         dots !== null &&
-        Number.isInteger(dots) &&
         dots <= MAX_DOTS
         ? { date: cells[0], value, dots }
         : null;

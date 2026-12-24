@@ -38,7 +38,13 @@ import {
   type Pending,
 } from "./records";
 import { readCheckouts, readSentReceipts, readSnoozes, type Checkout } from "./local";
-import { decisionPage, planOperationReads, waitingQuestions, type Project } from "./scope";
+import {
+  decisionPage,
+  isQuestionFile,
+  planOperationReads,
+  waitingQuestions,
+  type Project,
+} from "./scope";
 
 const HAPPENED = "board/happened.md";
 const RULES = "board/rules.md";
@@ -138,6 +144,7 @@ async function list(project: Project, directoryPath: string) {
   return result.value.entries;
 }
 
+const QUESTION_FILE = /^[^.][^/\\]*\.md$/i;
 const HOLDS_A_SECRET = /(?:credential|secret|password|token|key|auth[-_.]?code)/i;
 
 async function listMatchingPaths(
@@ -225,7 +232,7 @@ async function loadBase(project: Project, signal: AbortSignal): Promise<BaseSnap
 
   signal.throwIfAborted();
   const jsonRe = /^[\w-][\w.-]*\.json$/i;
-  const mdRe = /^[^.][^/\\]*\.md$/i;
+  const mdRe = QUESTION_FILE;
   const [asks, allOperations, allDecisions, missionPaths, deptEntries] = await Promise.all([
     listMatchingPaths(project, PENDING, jsonRe, errors),
     listMatchingPaths(project, OPERATIONS, jsonRe, errors),
@@ -255,17 +262,9 @@ async function loadBase(project: Project, signal: AbortSignal): Promise<BaseSnap
   }
   departments.sort((a, b) => a.name.localeCompare(b.name));
 
-  const decisionPaths = decisionPage(
-    allDecisions.filter((p) => {
-      const name = p.slice(DECISIONS.length + 1);
-      return !/^(?:README|template|example)/i.test(name);
-    }),
-    DECISION_LIMIT,
-  );
-  const decisionsTotal = allDecisions.filter((p) => {
-    const name = p.slice(DECISIONS.length + 1);
-    return !/^(?:README|template|example)/i.test(name);
-  }).length;
+  const questions = allDecisions.filter(isQuestionFile);
+  const decisionPaths = decisionPage(questions, DECISION_LIMIT);
+  const decisionsTotal = questions.length;
 
   for (let i = 0; i < asks.length; i += 4) {
     signal.throwIfAborted();
@@ -438,14 +437,18 @@ function assembleFiles(
 export const useQuestionCount = create<{ readonly count: number }>(() => ({ count: 0 }));
 
 async function countQuestions(checkouts: readonly Checkout[]): Promise<number> {
-  const found: { readonly groupKey: string; readonly decision: ParsedDecision }[] = [];
-  for (const checkout of checkouts) {
+  const found: Parameters<typeof waitingQuestions>[0][number][] = [];
+  for (const { groupKey, vcs, ...checkout } of checkouts) {
     const project = checkout as unknown as Project;
-    const paths = await listMatchingPaths(project, DECISIONS, /^[^.][^/\\]*\.md$/i, new Set());
-    for (const path of paths) {
-      const contents = await read(project, path).catch(() => null);
-      if (contents === null) continue;
-      found.push({ groupKey: checkout.groupKey, decision: parseDecisionFile(path, contents) });
+    const errors = new Set<string>();
+    const paths = await listMatchingPaths(project, DECISIONS, QUESTION_FILE, errors);
+    // What could not be read is not an empty desk.
+    if (errors.size) throw new Error(DECISIONS);
+    for (const path of decisionPage(paths.filter(isQuestionFile), DECISION_LIMIT)) {
+      const contents = await read(project, path);
+      if (contents !== null) {
+        found.push({ groupKey, vcs, decision: parseDecisionFile(path, contents) });
+      }
     }
   }
   return waitingQuestions(found, readSnoozes(), readSentReceipts()).length;

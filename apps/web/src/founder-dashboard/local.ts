@@ -138,12 +138,23 @@ export function writeDrafts(drafts: Readonly<Record<string, AnswerDraft>>) {
   );
 }
 
-const CHECKOUTS_KEY = "founder.checkouts.v1";
+const CHECKOUTS_KEY = "founder.checkouts.v2";
 const CheckoutsSchema = Schema.Array(
   Schema.Struct({
     groupKey: Schema.String,
     environmentId: Schema.String,
     workspaceRoot: Schema.String,
+    vcs: Schema.NullOr(
+      Schema.Struct({
+        onDefault: Schema.Boolean,
+        dirty: Schema.Boolean,
+        ahead: Schema.Finite,
+        behind: Schema.Finite,
+        headSha: Schema.NullOr(Schema.String),
+        refName: Schema.NullOr(Schema.String),
+        hasUpstream: Schema.Boolean,
+      }),
+    ),
   }),
 );
 

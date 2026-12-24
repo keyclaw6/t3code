@@ -337,7 +337,11 @@ function keepInView(row: HTMLButtonElement | null) {
 
 /** A decision's draft belongs to the version he was shown. */
 export function answerKey(item: AttentionItem<Workspace>): string {
-  return item.kind === "decision" ? `${item.key}:v${item.entry.decision.version}` : item.key;
+  if (item.kind === "decision") return `${item.key}:v${item.entry.decision.version}`;
+  // The same conversation may ask something else next time. His words answer the turn he read.
+  return item.kind === "thread"
+    ? `${item.key}:${item.thread.latestRun?.completedAt ?? ""}`
+    : item.key;
 }
 
 export interface NeedsQueue {

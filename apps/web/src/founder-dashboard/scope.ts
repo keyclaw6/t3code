@@ -25,7 +25,7 @@ import {
   type ParsedDecision,
   type TimedLane,
 } from "./decisions";
-import { dayOffset } from "./board";
+import { dayOffset, groupBy } from "./board";
 import { cardVersionKey, SENT_EXPIRY_MS } from "./local";
 import type { Outbound, Pending } from "./records";
 
@@ -101,20 +101,31 @@ export function operationPage(
     .map(({ path }) => path);
 }
 
+/** Whether a file in `decisions/` is a question, and not a page about how to write one. */
+export function isQuestionFile(path: string): boolean {
+  return !/^(?:README|template|example)/i.test(path.slice(path.lastIndexOf("/") + 1));
+}
+
 /**
- * The questions that wait for him, from files alone. Of a question held in several checkouts the
- * first copy speaks, and what he has answered or hidden here is left out, as on the board.
+ * The questions that wait for him, from files alone. Copies in several checkouts are merged, and what
+ * he has answered or hidden here, or what cannot be read, is left out, as on the board.
  */
 export function waitingQuestions(
-  found: readonly { readonly groupKey: string; readonly decision: ParsedDecision }[],
+  found: readonly {
+    readonly groupKey: string;
+    readonly vcs: CheckoutVcsFacts | null;
+    readonly decision: ParsedDecision;
+  }[],
   snoozes: Readonly<Record<string, number>>,
   sent: Readonly<Record<string, number>>,
 ): string[] {
-  const seen = new Set<string>();
-  return found.flatMap(({ groupKey, decision }) => {
-    const question = `${groupKey}:${decision.id}`;
-    if (seen.has(question)) return [];
-    seen.add(question);
+  const copies = groupBy(found, ({ groupKey, decision }) => `${groupKey}:${decision.id}`);
+  return [...copies].flatMap(([question, held]) => {
+    const merged = mergeDecisionCopies(
+      held.map((meta) => ({ env: "", text: meta.decision.raw, vcs: meta.vcs, meta })),
+    );
+    if (merged.kind !== "one") return [];
+    const { groupKey, decision } = merged.use.meta;
     const key = cardVersionKey(groupKey, decision.id, decision.version);
     const waits =
       isOpenDecision(decision.state) && decision.state !== "prepared" && !decision.parseError;

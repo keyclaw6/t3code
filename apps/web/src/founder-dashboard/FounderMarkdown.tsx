@@ -7,7 +7,7 @@ import { ExpandedImageDialog } from "~/components/chat/ExpandedImageDialog";
 import { MarkdownMermaidCodeBlock } from "~/components/chat/MarkdownMermaidCodeBlock";
 import { createMarkdownRenderer } from "~/components/chat/markdownRenderer";
 import { useRenderedAppearance } from "~/hooks/useTheme";
-import { parseVisualFence, type VisualBlock } from "./decisions";
+import { parseVisualFence, resolveDocumentImagePath, type VisualBlock } from "./decisions";
 import { PictureView } from "./Pictures";
 import type { Project } from "./scope";
 import { Visual } from "./shared";
@@ -27,40 +27,6 @@ const FounderMarkdownContext = createContext<FounderMarkdownContextValue>({
   onDigest: undefined,
   onExpandSvg: () => {},
 });
-
-function resolveDocumentImagePath(
-  rawSrc: string | undefined,
-  documentPath: string | undefined,
-): string | null {
-  if (!rawSrc) return null;
-  const trimmed = rawSrc.trim();
-  if (!trimmed) return null;
-  if (/^https:\/\//i.test(trimmed)) return trimmed;
-  if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed) || trimmed.startsWith("/") || trimmed.includes("\\")) {
-    return null;
-  }
-  const baseParts = documentPath ? documentPath.split("/").slice(0, -1) : [];
-  const combined = [...baseParts, ...trimmed.split("/")];
-  const resolved: string[] = [];
-  for (const part of combined) {
-    if (!part || part === ".") continue;
-    if (part === "..") {
-      if (resolved.length === 0) return null;
-      resolved.pop();
-      continue;
-    }
-    resolved.push(part);
-  }
-  const joined = resolved.join("/");
-  if (
-    !joined ||
-    /(?:credential|secret|password|token|\.key$|\.pem$)/i.test(joined) ||
-    !/\.(?:png|jpe?g|gif|webp|avif)$/i.test(joined)
-  ) {
-    return null;
-  }
-  return joined;
-}
 
 function safeUrlTransform(url: string): string {
   const trimmed = url.trim();

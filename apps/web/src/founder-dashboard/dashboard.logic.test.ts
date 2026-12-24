@@ -38,6 +38,7 @@ import { cardVersionKey } from "./local";
 import { parseAuthority, parseOperation, parseOutbound, parsePending, parsePlan } from "./records";
 import {
   buildAttentionQueue,
+  isQuestionFile,
   keepOrder,
   startVisit,
   decisionPage,
@@ -907,6 +908,21 @@ describe("v2 decisions, live timers, blob receipts & provenance merge", () => {
   });
 
   it("parses declarative visual fences safely and rejects percentages or malformed rows", () => {
+    // The same words as `core/tools/test_board.py`, so what the check lets through is drawn.
+    for (const [kind, body, fits] of [
+      ["units", "Place | Runs | Waits for\nA | 2.0 | you: sign", false],
+      ["funnel", "Shown | \uff12\nClicked | 1", false],
+      ["trend", "Day | Shown | Clicks\n1 Dec | 0 | 0\n2 Dec | 0 | 0", true],
+      ["trend", "Day | Shown | Clicks\n1 Dec | 1 | 2.0\n2 Dec | 2 | 0", false],
+    ] as const) {
+      expect([kind, body, parseVisualFence(kind, body) !== null]).toEqual([kind, body, fits]);
+    }
+    // A picture in the text and the same one in the list are one picture.
+    const pictured = parseDecisionFile(
+      "decisions/2026-12-24-call.md",
+      `# Call?\n\`\`\`json decision\n${JSON.stringify({ schema: 2, status: "waiting", images: ["decisions/media/chart.webp"] })}\n\`\`\`\n![Chart](media/chart.webp)`,
+    );
+    expect(pictured.images).toEqual(["decisions/media/chart.webp"]);
     const kpi = parseVisualFence(
       "kpi",
       "Active pilots | 3 | +1 this week\nConversion \\| net | 12% | measured",
@@ -1359,10 +1375,35 @@ describe("v2 decisions, live timers, blob receipts & provenance merge", () => {
     // An agent calling its own post urgent changes nothing; only a real date does.
     expect(queueSingle.prepared).toHaveLength(1);
     expect(queueSingle.broken.map((entry) => entry.decision.id)).toEqual(["d-conflict", "d-half"]);
-    // The button counts from the files alone: the first copy of a question speaks.
-    const inFiles = [halfClosed, dueSoon, dueSoon, prepared, errand, blockerP1];
+    // The button counts from the files alone, and the newest copy of a question speaks.
+    const copy = (held: { groupKey: string; decision: typeof dueSoon.decision }, behind = 0) => ({
+      ...held,
+      vcs: {
+        onDefault: true,
+        dirty: false,
+        ahead: 0,
+        behind,
+        headSha: "a",
+        refName: "main",
+        hasUpstream: true,
+      },
+    });
+    const answered = {
+      groupKey: "g-k",
+      decision: mkEntry("d-due", { status: "decided" }).decision,
+    };
+    const inFiles = [
+      ...[halfClosed, dueSoon, dueSoon, prepared, errand, blockerP1].map((held) => copy(held)),
+      copy(answered, 3),
+    ];
     const hidden = { [cardVersionKey("g-k", "d-errand", 1)]: now };
     expect(waitingQuestions(inFiles, hidden, {})).toEqual(["g-k:d-due", "g-k:d-block-p1"]);
+    // Two copies nobody can put in order are for the agents to repair, not for him to answer.
+    expect(waitingQuestions([copy(dueSoon), copy(answered)], {}, {})).toEqual([]);
+    expect(["decisions/README.md", "decisions/2026-12-24-keynote.md"].map(isQuestionFile)).toEqual([
+      false,
+      true,
+    ]);
     expect(
       queueSingle.items.map(
         (i) => `${i.need}:${i.kind === "decision" ? i.entry.decision.id : i.key}`,

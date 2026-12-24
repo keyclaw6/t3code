@@ -87,15 +87,16 @@ function Trend({ picture }: { picture: Extract<Picture, { kind: "trend" }> }) {
   }
   const at = dates.length === rows.length ? dates : rows.map((_, i) => i);
   const [from, to] = [Math.min(...at), Math.max(...at)];
-  const top = Math.max(...rows.map((row) => row.value), 1);
+  const most = Math.max(...rows.map((row) => row.value));
+  const top = most || 1;
   const x = (i: number) => 10 + ((at[i]! - from) / (to - from || 1)) * (W - 20);
   const y = (value: number) => 22 + (1 - value / top) * (H - 26);
-  const peak = rows.findIndex((row) => row.value === top);
+  const peak = rows.findIndex((row) => row.value === most);
   const last = rows.length - 1;
   const named = [...new Set([0, peak, last])];
   const anchor = (i: number) => (x(i) < 50 ? "start" : x(i) > W - 50 ? "end" : "middle");
   const dotted = rows.some((row) => row.dots > 0);
-  const bottom = H + (picture.dots ? 34 : 18);
+  const bottom = H + 18 + (dotted ? 8 * Math.max(...rows.map((row) => row.dots)) : 0);
   return (
     <figure className="space-y-1">
       <svg

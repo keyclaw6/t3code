@@ -300,21 +300,27 @@ function Drawn({ drawn, compact = false }: { drawn: DrawnPicture; compact?: bool
   );
 }
 
+/** What has become of a question he does not see on his desk. */
+export type Away = Readonly<Record<string, "answered" | "hidden">>;
+
 function BlockerRow({
   blocker,
   plan,
   items,
+  away,
   onOpenItem,
 }: {
   blocker: Blocker;
   plan: Plan;
   items: readonly Item[];
+  away: Away;
   onOpenItem: (key: string) => void;
 }) {
-  // Answered means gone from the list, whatever the plan still says until it is written again.
   const question = items.find(
     (item) => item.kind === "decision" && item.entry.decision.id === blocker.question,
   );
+  // Answered, whatever the plan still says until it is written again.
+  const gone = away[`${plan.groupKey}:${blocker.question}`];
   const [open, setOpen] = useState(false);
   return (
     <li className="border-t border-border/70 first:border-t-0" data-about={blocker.title}>
@@ -359,9 +365,13 @@ function BlockerRow({
               <T>Go to the question</T>
               <ArrowRightIcon />
             </Button>
-          ) : blocker.question ? (
+          ) : gone ? (
             <p className="text-foreground">
-              <T>You have answered it. The agents take it on.</T>
+              {gone === "answered" ? (
+                <T>You have answered it. The agents take it on.</T>
+              ) : (
+                <T>You have hidden the question until tomorrow.</T>
+              )}
             </p>
           ) : (
             <CommentButton about={blocker.title} groupKey={plan.groupKey}>
@@ -439,6 +449,7 @@ function CompanyOverview({
   now,
   lastVisit,
   items,
+  away,
   onOpenItem,
   onPast,
 }: {
@@ -448,6 +459,7 @@ function CompanyOverview({
   now: number;
   lastVisit: number;
   items: readonly Item[];
+  away: Away;
   onOpenItem: (key: string) => void;
   onPast: () => void;
 }) {
@@ -521,6 +533,7 @@ function CompanyOverview({
                   blocker={blocker}
                   plan={plan}
                   items={items}
+                  away={away}
                   onOpenItem={onOpenItem}
                 />
               ))}
@@ -697,6 +710,7 @@ export function Overview({
   plans,
   spaces,
   items,
+  away,
   past,
   focused,
   now,
@@ -708,6 +722,7 @@ export function Overview({
   plans: readonly Plan[];
   spaces: readonly Workspace[];
   items: readonly Item[];
+  away: Away;
   past: readonly PastDay<Workspace, Thread>[];
   focused: boolean;
   now: number;
@@ -735,6 +750,7 @@ export function Overview({
           now={now}
           lastVisit={lastVisit}
           items={items}
+          away={away}
           onOpenItem={onOpenItem}
           onPast={onPast}
         />

@@ -329,10 +329,11 @@ export default function Dashboard() {
   // The button shows the same number once the board is closed.
   const questionCount = globalQueue.items.filter((item) => item.kind === "decision").length;
   const checkouts = JSON.stringify(
-    allSpaces.map(({ groupKey, project: { environmentId, workspaceRoot } }) => ({
+    allSpaces.map(({ groupKey, vcs = null, project: { environmentId, workspaceRoot } }) => ({
       groupKey,
       environmentId,
       workspaceRoot,
+      vcs,
     })),
   );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the button outside this page reads both
@@ -553,6 +554,20 @@ export default function Dashboard() {
                 plans={plans}
                 spaces={spaces}
                 items={queue.items}
+                away={Object.fromEntries([
+                  ...decisions.flatMap(({ groupKey, decision, conflict }) =>
+                    conflict || isOpenDecision(decision.state)
+                      ? []
+                      : [[`${groupKey}:${decision.id}`, "answered"] as const],
+                  ),
+                  ...queue.parked.map(
+                    ({ entry, reason }) =>
+                      [
+                        `${entry.groupKey}:${entry.decision.id}`,
+                        reason === "sent" ? "answered" : "hidden",
+                      ] as const,
+                  ),
+                ])}
                 past={past}
                 focused={focused}
                 now={now}

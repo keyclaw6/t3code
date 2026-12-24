@@ -171,6 +171,9 @@ describe("the board's own reading", () => {
     expect(
       ["Opslag ja", "Godkendt", "Ret tekst", "Drop", "Vent", "Behold v2"].map(choiceKind),
     ).toEqual(["yes", "yes", "edit", "no", "other", "other"]);
+    expect(["Do not send", "Send den ikke", "Send ikke"].map(choiceKind)).toEqual(
+      Array(3).fill("no"),
+    );
   });
 
   describe("his answer", () => {
@@ -216,8 +219,13 @@ describe("the board's own reading", () => {
     it("can see it again after a yes with a comment, and then it is no yes yet", () => {
       const yes = { choice: "Godkendt", comment: "Uden udråbstegn." };
       expect(read(yes)).toMatchObject({ canAskAgain: true, text: "Godkendt\nUden udråbstegn." });
-      expect(read({ ...yes, showAgain: true }).text).toBe(
-        "Uden udråbstegn.\nShow me the new version before it goes out.",
+      // The rest of what the choice says is kept, and marked as not approved.
+      expect(read({ ...yes, choice: "Ja, og ret skabelonen", showAgain: true }).text).toBe(
+        [
+          "Not approved yet. My choice is “Ja, og ret skabelonen”, once I have seen the new version.",
+          "Uden udråbstegn.",
+          "Show me the new version before it goes out.",
+        ].join("\n"),
       );
       expect(read({ choice: "Godkendt" }).canAskAgain).toBe(false);
     });
@@ -251,7 +259,7 @@ describe("the board's own reading", () => {
       const undone = read({ choice: "Godkendt", ...wrote(original), showAgain: true });
       expect([undone.text, undone.again]).toEqual(["Godkendt", false]);
       const again = read({ choice: "Godkendt", ...wrote("Ny tekst"), showAgain: true });
-      expect(again.text).not.toContain("Godkendt");
+      expect(again.text).toMatch(/^Not approved yet\./);
       expect(again.text).toContain("show me the finished version before it goes out");
     });
 
@@ -436,6 +444,26 @@ describe("the board's own reading", () => {
       const again = readBatch({ ...EMPTY_ANSWER, notes: [note], showAgain: true }, posts, "yes");
       expect(again.text).toMatch(/^Yes to 2, 1 to change\./);
       expect(again.text).toContain("- demo: change it as I say here, and show it to me again");
+      // A comment on all of them approves none before he has seen what it changes.
+      const general = {
+        comment: "Ret priserne.",
+        showAgain: true,
+        pieces: { demo: { out: true } },
+      };
+      const held = readBatch({ ...EMPTY_ANSWER, ...general }, posts, "yes");
+      expect(held.text).toBe(
+        [
+          "2 to change, 1 left out.",
+          "- note-1: no yes yet. Change it as my comment below says, and show it to me again",
+          "- note-2: no yes yet. Change it as my comment below says, and show it to me again",
+          "- demo: left out",
+          "Ret priserne.",
+          "Show me what this changes before it goes out.",
+        ].join("\n"),
+      );
+      expect(held.outcome).toBeUndefined();
+      expect(held.summary).toContain("Show me again first.");
+      expect(held.counts).toMatchObject({ yes: 0, noted: 2, out: 1 });
       const all = [...posts, { key: "later", original: null, choices: ["Ja (anbefalet)", "Nej"] }];
       const pieces = {
         later: { choice: "Ja (anbefalet)" },
@@ -466,6 +494,12 @@ describe("the board's own reading", () => {
       );
       expect(one).toMatchObject({ incomplete: true, outcome: undefined });
       expect(one.text).toContain("- google: Privat\n- stol: not answered yet");
+      // An option the agents have since taken away is no longer his answer.
+      const gone = { google: { choice: "Begge" }, stol: { choice: "Firma" } };
+      expect(readBatch({ ...EMPTY_ANSWER, pieces: gone }, buys, null)).toMatchObject({
+        incomplete: true,
+        counts: { picked: 1, open: 1 },
+      });
       const words = readBatch({ ...EMPTY_ANSWER, comment: "Alle er private." }, buys, null);
       expect(words).toMatchObject({ text: "Alle er private.", incomplete: false });
     });
@@ -675,7 +709,19 @@ describe("whose turn it is, and what happened", () => {
       outbound: [
         sent("maybe", "GMAIL_SEND_EMAIL via gmail", "uncertain"),
         sent("mail", "GMAIL_SEND_EMAIL via gmail", "verified"),
-        sent("site", "WEBSITE deploy", "verified"),
+        sent("post", "LINKEDIN_CREATE_LINKED_IN_POST via linkedin", "verified"),
+        sent("file", "Rename Drive file to Channel_Website-and-GTM_SUPERSEDED", "verified"),
+        {
+          space: home,
+          thread: undefined,
+          row: {
+            type: "email",
+            ref: "legacy",
+            at: "2026-12-23T07:00:00Z",
+            lane: "",
+            state: "sent",
+          },
+        },
       ],
       said: [],
     }).flatMap((day) => day.entries);
@@ -683,10 +729,32 @@ describe("whose turn it is, and what happened", () => {
       entries.filter(({ kind }) => kind === "out").map(({ row, mail }) => [row?.ref, mail]),
     ).toEqual([
       ["mail", true],
-      ["site", false],
+      ["post", false],
+      ["legacy", true],
     ]);
     const answer = entries.find(({ kind }) => kind === "decided");
     expect(answer?.cameOf?.map(({ what }) => what)).toEqual(["The post is on Facebook."]);
+
+    // The pieces of a campaign are one answer, so a result never lands under the one he refused.
+    const campaign = buildPast<Space>({
+      spaces: [home],
+      decisions: [
+        decision(home, "first-post", {
+          status: "decided",
+          reviews: [
+            { ...review, item: "linkedin", outcome: "rejected", words: "Not LinkedIn" },
+            { ...review, item: "facebook" },
+          ],
+        }),
+      ],
+      outbound: [],
+      said: [],
+    })
+      .flatMap((day) => day.entries)
+      .filter(({ kind }) => kind === "decided");
+    expect(campaign.map(({ outcome, note, cameOf }) => [outcome, note, cameOf?.length])).toEqual([
+      ["answered", "Not LinkedIn", 1],
+    ]);
   });
 
   it("counts an open conversation only when its agent ended on a question", () => {
