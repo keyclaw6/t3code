@@ -191,10 +191,7 @@ function Budget({ picture }: { picture: Extract<Picture, { kind: "budget" }> }) 
   const { have, unit } = picture;
   const top = Math.max(have.value, ...picture.rows.map((row) => row.value), 1);
   const share = (value: number) => `${(value / top) * 100}%`;
-  // Kroner are written the Danish way, as in the sentences beside them.
-  const written = (value: number) =>
-    /^kr\b/i.test(unit) ? value.toLocaleString("da-DK") : number(value);
-  const amount = (value: number) => [written(value), unit].filter(Boolean).join(" ");
+  const amount = (value: number) => [number(value), unit].filter(Boolean).join(" ");
   return (
     <dl className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2">
       <dt className="text-sm">{have.label}</dt>

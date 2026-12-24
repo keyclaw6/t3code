@@ -204,6 +204,14 @@ export function choiceKind(choice: string): ChoiceKind {
   )
     return "no";
   if (/^(?:ret|ændr|edit|change|revise|juster)\b/i.test(words)) return "edit";
+  // "Send it as shown" is a yes. "Send it without the attachments" is something else than what he saw.
+  if (
+    /^(?:send|publish|post)(?: (?:it|them|both|all|now|as (?:is|shown|written)))*$/i.test(
+      choiceLabel(words).trim(),
+    )
+  ) {
+    return "yes";
+  }
   if (!/\b(?:ja|yes|ok|approved?|godkendt?)\b/i.test(words)) return "other";
   return /\b(?:not|ikke|don't)\b/i.test(words) ? "no" : "yes";
 }
@@ -943,7 +951,8 @@ export function readBatch(draft: AnswerDraft, pieces: readonly Piece[], all: "ye
     const says = (): string => {
       switch (states[index]!) {
         case "yes":
-          return "yes, unchanged";
+          // Each line stands on its own for the agent who does that piece.
+          return comment ? "yes, with my comment below" : "yes, unchanged";
         case "noted":
           return !again ? NOTED : notes.length ? NOTED_AGAIN : HELD;
         case "no":

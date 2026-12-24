@@ -171,6 +171,14 @@ describe("the board's own reading", () => {
     expect(
       ["Opslag ja", "Godkendt", "Ret tekst", "Drop", "Vent", "Behold v2"].map(choiceKind),
     ).toEqual(["yes", "yes", "edit", "no", "other", "other"]);
+    expect(
+      [
+        "Send (recommended)",
+        "Send as written",
+        "Publish both",
+        "Send it without the attachments",
+      ].map(choiceKind),
+    ).toEqual(["yes", "yes", "yes", "other"]);
     expect(["Do not send", "Send den ikke", "Send ikke"].map(choiceKind)).toEqual(
       Array(3).fill("no"),
     );
@@ -396,6 +404,9 @@ describe("the board's own reading", () => {
         "Yes to 3.\n- note-1: yes, unchanged\n- note-2: yes, unchanged\n- demo: yes, unchanged",
       );
       expect(answer).toMatchObject({ outcome: "unchanged", incomplete: false });
+      const friday = readBatch({ ...EMPTY_ANSWER, comment: "Flyt dem til fredag." }, posts, "yes");
+      expect(friday.text).not.toContain("unchanged");
+      expect(friday.text).toContain("- demo: yes, with my comment below\nFlyt dem til fredag.");
     });
 
     it("lets one piece be rewritten and another left out without stopping the rest", () => {
