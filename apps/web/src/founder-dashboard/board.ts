@@ -6,6 +6,7 @@ import {
   parseVisualFence,
   plainDisplayText,
   reflowCopyText,
+  resolveDocumentImagePath,
   summarizeLegacyDecider,
   type ReviewOutcome,
   PICTURE_KINDS,
@@ -331,7 +332,7 @@ export function parseHappened(contents: string): HappenedLine[] {
     if (!match) return [];
     const at = Date.parse(`${match[1]}T${match[2] ?? "12:00"}:00`);
     const rest = match[5] ?? "";
-    // `![what it shows](board/media/guide.webp)` beside the link, or instead of it.
+    // `![what it shows](media/guide.webp)` beside the link, or instead of it.
     const image = /!\[[^\]]*\]\(([^)\s]+)\)/.exec(rest);
     const link =
       /https?:\/\/[^\s<>]*[^\s<>).,;:]/.exec(rest.replace(image?.[0] ?? "", ""))?.[0] ?? null;
@@ -342,7 +343,7 @@ export function parseHappened(contents: string): HappenedLine[] {
             by: match[3]!.trim(),
             what: plainDisplayText(match[4]!),
             link,
-            image: image?.[1] ?? null,
+            image: resolveDocumentImagePath(image?.[1], "board/happened.md"),
             answers: /\bdecisions\/([\w.-]+)\.md\b/.exec(rest)?.[1] ?? null,
           },
         ]

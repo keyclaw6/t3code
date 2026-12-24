@@ -358,8 +358,8 @@ describe("the board's own reading", () => {
 
   it("reads a picture beside a result's link, or instead of it", () => {
     const [both, only] = parseHappened(
-      "- 2026-12-24 09:00 | Website | Live. | https://a.dk/x ![The page](board/media/x.webp)\n" +
-        "- 2026-12-24 08:00 | Website | Ready. | ![The page](board/media/y.webp)",
+      "- 2026-12-24 09:00 | Website | Live. | https://a.dk/x ![The page](media/x.webp)\n" +
+        "- 2026-12-24 08:00 | Website | Ready. | ![The page](media/y.webp)",
     );
     expect(both).toMatchObject({ link: "https://a.dk/x", image: "board/media/x.webp" });
     expect(only).toMatchObject({ link: null, image: "board/media/y.webp" });
