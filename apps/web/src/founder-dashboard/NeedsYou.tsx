@@ -392,10 +392,15 @@ export function NeedsYou({
   const [reading, setReading] = useState<string | null>(null);
 
   const { items } = queue;
-  const index = Math.max(
-    0,
-    items.findIndex((item) => item.key === selected),
-  );
+  // Coming back without picking one, he goes on with an answer he began, else with the first.
+  const at = items.findIndex((item) => item.key === selected);
+  const index =
+    at >= 0
+      ? at
+      : Math.max(
+          0,
+          items.findIndex((item) => isStarted(answers[answerKey(item)])),
+        );
   const active = items[index];
   const held = queue.prepared.find((entry) => `${entry.groupKey}:${entry.decision.id}` === reading);
   const planOf = new Map(plans.map((plan) => [plan.groupKey, plan] as const));

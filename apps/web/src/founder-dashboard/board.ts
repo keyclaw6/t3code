@@ -298,24 +298,23 @@ export interface PastDay<TSpace, TThread> {
   readonly quiet: Quiet;
 }
 
-/** From how many results of one team in one day the rest fold behind the newest. */
-const BUNCH_FROM = 3;
-
-/** Folds a day's run of results from one team into its newest, so a series is one line. */
+/** Lets a team show its newest results of a day, and folds the rest behind the last of them. */
 export function bunch<TSpace, TThread>(
   entries: readonly PastEntry<TSpace, TThread>[],
+  keep: number,
 ): { readonly entry: PastEntry<TSpace, TThread>; readonly more: PastEntry<TSpace, TThread>[] }[] {
-  const team = (entry: PastEntry<TSpace, TThread>) =>
-    entry.kind === "result" && entry.note ? `${entry.groupKey}:${entry.note}` : null;
-  const series = new Map<string, PastEntry<TSpace, TThread>[]>();
-  for (const entry of entries) {
-    const key = team(entry);
-    if (key) series.set(key, [...(series.get(key) ?? []), entry]);
-  }
+  const shown = new Map<string, { count: number; readonly more: PastEntry<TSpace, TThread>[] }>();
   return entries.flatMap((entry) => {
-    const all = series.get(team(entry) ?? "") ?? [];
-    if (all.length < BUNCH_FROM) return [{ entry, more: [] }];
-    return all[0] === entry ? [{ entry, more: all.slice(1) }] : [];
+    if (entry.kind !== "result" || !entry.note) return [{ entry, more: [] }];
+    const key = `${entry.groupKey}:${entry.note}`;
+    const team = shown.get(key) ?? { count: 0, more: [] };
+    shown.set(key, team);
+    if (team.count >= keep) {
+      team.more.push(entry);
+      return [];
+    }
+    team.count += 1;
+    return [{ entry, more: team.count === keep ? team.more : [] }];
   });
 }
 
@@ -532,6 +531,8 @@ export function buildPast<
 }
 
 export interface FeedbackNote {
+  /** The piece of a question the words stand in. */
+  readonly piece?: string | undefined;
   readonly id: string;
   readonly groupKey: string;
   /** Where on the board he was: "2-week plan", "Marketing", a past item. */
@@ -622,36 +623,49 @@ export interface OriginalText {
   readonly body: string;
 }
 
+/** A mail needs these, so clearing one is not a change to send. Any other field may go. */
+const REQUIRED_FIELD = /^(?:to|subject|name|navn)$/i;
+
+/** He has cleared the text, or a field it cannot do without: neither a new text nor a yes to the old. */
+function emptied(original: OriginalText | null, piece: PieceDraft | undefined): boolean {
+  if (!original || !piece) return false;
+  return (
+    (Boolean(original.body.trim()) && piece.body !== undefined && !piece.body.trim()) ||
+    Object.entries(piece.headers ?? {}).some(
+      ([key, value]) => REQUIRED_FIELD.test(key) && !value.trim(),
+    )
+  );
+}
+
 /** The whole text with his changes in it, or null when it says what it said before. */
 function rewritten(original: OriginalText | null, piece: PieceDraft | undefined): string | null {
-  if (!original || !piece) return null;
+  if (!original || !piece || emptied(original, piece)) return null;
   const body = (piece.body ?? original.body).trim();
   const headers = original.headers.map(({ key, value }) => ({
     key,
     value: (piece.headers?.[key] ?? value).trim(),
   }));
-  const fields = headers.some(
-    ({ value }, index) => value !== original.headers[index]!.value.trim(),
-  );
-  if (!body || (!fields && body === original.body.trim())) return null;
-  if (!fields) return body;
+  if (
+    body === original.body.trim() &&
+    headers.every(({ value }, index) => value === original.headers[index]!.value.trim())
+  ) {
+    return null;
+  }
   const lines = headers.filter(({ value }) => value).map(({ key, value }) => `${key}: ${value}`);
-  return `${lines.join("\n")}\n\n${body}`;
+  return [lines.join("\n"), body].filter(Boolean).join("\n\n");
 }
 
-/** He has typed in the text and left nothing: neither a new text nor a yes to the old one. */
-function emptied(original: OriginalText | null, piece: PieceDraft | undefined): boolean {
-  return Boolean(original?.body.trim()) && piece?.body !== undefined && !piece.body.trim();
+function remark(note: FeedbackNote): string {
+  return ["On", `“${note.quote.trim()}”:`, note.text.trim()].join(" ");
 }
 
-function remarksOf(draft: AnswerDraft) {
-  return draft.notes
-    .filter((note) => note.text.trim())
-    .map(
-      (note) =>
-        `On “${note.quote.trim()}”${note.about ? ` (${note.about})` : ""}: ${note.text.trim()}`,
-    );
+/** What he wrote about marked words, with the name of the piece when nothing else says it. */
+function remarksOf(draft: AnswerDraft): readonly FeedbackNote[] {
+  return draft.notes.filter((note) => note.text.trim());
 }
+
+const named = (note: FeedbackNote) =>
+  note.about ? remark(note).replace("”: ", `” (${note.about}): `) : remark(note);
 
 /**
  * What his answer says, from everything on screen and nothing else. The choice he made last
@@ -674,7 +688,7 @@ export function readAnswer(
     // His rewritten text says it all. "Change the text" or a yes before "show me again" would confuse.
     rewrite !== null && (kind === "edit" || again) ? "" : draft.choice.trim(),
     comment,
-    ...remarks,
+    ...remarks.map(named),
   ].filter(Boolean);
   if (rewrite !== null) {
     parts.push(
@@ -702,11 +716,10 @@ export function readAnswer(
     canAskAgain,
     again,
     hasRewrite: rewrite !== null,
-    /** "Change the text" alone tells an agent nothing. */
+    emptied: rewriting && emptied(original, piece),
+    /** "Change the text" alone tells an agent nothing. Nor does a yes to a text he has emptied. */
     needsWords:
-      (kind === "edit" && rewrite === null && bare) ||
-      // Nor does a yes to a text he has emptied.
-      (kind !== "no" && kind !== "other" && emptied(original, piece)),
+      (kind === "edit" && rewrite === null && bare) || (rewriting && emptied(original, piece)),
     onlyRemarks: !draft.choice && !comment && remarks.length > 0 && rewrite === null,
   };
 }
@@ -719,19 +732,36 @@ export interface Piece {
   readonly choices: readonly string[];
 }
 
-export type PieceState = "open" | "yes" | "edited" | "out" | "no" | "picked";
+// Written to the agents, who read English whatever language he uses the board in.
+const OWN_WORDS = "yes, with my wording. Use exactly this text" as const;
+const OWN_WORDS_AGAIN =
+  "use my wording below, and show me the finished version before it goes out" as const;
 
-/** Where one piece stands, given his yes or no to all of them. */
+export type PieceState =
+  | "open"
+  | "empty"
+  | "yes"
+  /** A yes with something he wrote about words in it. */
+  | "noted"
+  | "edited"
+  | "out"
+  | "no"
+  | "picked";
+
+/** Where one piece stands, given his yes or no to all the finished ones. */
 function pieceState(
   piece: Piece,
   draft: PieceDraft | undefined,
   all: "yes" | "no" | null,
+  noted: boolean,
 ): PieceState {
+  // A small choice has its own answer. No yes or no to all speaks for it.
+  if (piece.choices.length) return draft?.choice ? "picked" : "open";
   if (all === "no") return "no";
   if (draft?.out) return "out";
-  if (piece.choices.length) return draft?.choice ? "picked" : "open";
+  if (emptied(piece.original, draft)) return "empty";
   if (rewritten(piece.original, draft) !== null) return "edited";
-  return all === "yes" && !emptied(piece.original, draft) ? "yes" : "open";
+  return all === "yes" ? (noted ? "noted" : "yes") : "open";
 }
 
 /**
@@ -739,64 +769,82 @@ function pieceState(
  * The message has a line for each, so an agent never has to work out what a yes covered.
  */
 export function readBatch(draft: AnswerDraft, pieces: readonly Piece[], all: "yes" | "no" | null) {
-  const states = pieces.map((piece) => pieceState(piece, draft.pieces[piece.key], all));
-  const count = (state: PieceState) => states.filter((s) => s === state).length;
+  const remarks = remarksOf(draft);
+  const about = (key: string) => remarks.filter((note) => note.piece === key);
+  const states = pieces.map((piece) =>
+    pieceState(piece, draft.pieces[piece.key], all, about(piece.key).length > 0),
+  );
+  const count = (...wanted: PieceState[]) => states.filter((s) => wanted.includes(s)).length;
   const counts = {
     yes: count("yes"),
+    noted: count("noted"),
     edited: count("edited"),
     out: count("out"),
     picked: count("picked"),
-    open: count("open"),
+    open: count("open", "empty"),
   };
   const comment = draft.comment.trim();
-  const remarks = remarksOf(draft);
-  const touched = counts.edited + counts.out + counts.picked > 0 || all !== null;
+  const touched = all !== null || counts.edited + counts.out + counts.picked + count("empty") > 0;
   const again = counts.edited > 0 && draft.showAgain;
 
   const lines = pieces.map((piece, index) => {
     const mine = draft.pieces[piece.key];
-    switch (states[index]!) {
-      case "yes":
-        return `- ${piece.key}: yes, unchanged`;
-      case "no":
-        return `- ${piece.key}: no`;
-      case "out":
-        return `- ${piece.key}: left out${mine?.words?.trim() ? `. “${mine.words.trim()}”` : ""}`;
-      case "picked":
-        return `- ${piece.key}: ${mine!.choice}`;
-      case "edited":
-        return `- ${piece.key}: ${again ? "use my wording below, and show me the finished version before it goes out" : "yes, with my wording. Use exactly this text"}:\n\n${rewritten(piece.original, mine)}\n`;
-      default:
-        return `- ${piece.key}: not answered yet`;
-    }
+    const why = mine?.out && mine.words?.trim() ? `. “${mine.words.trim()}”` : "";
+    const notes = about(piece.key).map((note) => `. ${remark(note)}`);
+    const says = (): string => {
+      switch (states[index]!) {
+        case "yes":
+          return "yes, unchanged";
+        case "noted":
+          return "yes, with this comment";
+        case "no":
+          return `no${why}`;
+        case "out":
+          return `left out${why}`;
+        case "picked":
+          return choiceLabel(mine!.choice!);
+        case "edited":
+          // The text itself follows, after anything he said about it.
+          return again ? OWN_WORDS_AGAIN : OWN_WORDS;
+        default:
+          return "not answered yet";
+      }
+    };
+    const text = states[index] === "edited" ? `:\n\n${rewritten(piece.original, mine)}\n` : "";
+    return `- ${piece.key}: ${says()}${notes.join("")}${text}`;
   });
   const said = [
     counts.yes && `yes to ${counts.yes}`,
+    counts.noted && `yes to ${counts.noted} with a comment`,
     counts.edited && `${counts.edited} with my wording`,
+    all === "no" && `no to all ${count("no")}`,
     counts.picked && `${counts.picked} answered`,
     counts.out && `${counts.out} left out`,
   ].filter(Boolean);
-  const head = all === "no" ? `No to all ${pieces.length}` : capitalize(said.join(", "));
+  const head = `${capitalize(said.join(", "))}.`;
+  const loose = remarks.filter((note) => !touched || !note.piece).map(named);
 
-  const bare = !comment && remarks.length === 0;
+  const texts = pieces.filter((piece) => !piece.choices.length).length;
   const outcome: ReviewOutcome | undefined =
-    all === "no"
+    all === "no" || (texts > 0 && counts.out === texts)
       ? "rejected"
-      : !touched || (counts.picked > 0 && !counts.yes && !counts.edited && !counts.out)
+      : counts.yes + counts.noted + counts.edited + counts.out === 0
         ? undefined
-        : counts.edited || counts.out || !bare
+        : counts.edited || counts.noted || counts.out || comment || loose.length
           ? "edited"
           : "unchanged";
   return {
-    text: [touched ? [`${head}.`, ...lines].join("\n") : "", comment, ...remarks]
+    text: [touched ? [head, ...lines].join("\n") : "", comment, ...loose]
       .filter(Boolean)
       .join("\n"),
+    /** The same in one line, for his own list of what he said. */
+    summary: [touched ? head : "", comment, ...loose].filter(Boolean).join(" "),
     outcome,
     states,
     counts,
     again,
     /** Something is answered and something is not, so the message would leave him a question. */
-    incomplete: touched && counts.open > 0,
+    incomplete: touched && all !== "no" && counts.open > 0,
     onlyRemarks: !touched && !comment && remarks.length > 0,
   };
 }

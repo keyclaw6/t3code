@@ -68,7 +68,25 @@ function initials(name: string): string {
   );
 }
 
-const typed = (element: HTMLElement) => element.innerText.replace(/\n$/, "");
+/**
+ * What stands in an editable element, line for line. The browser's own `innerText` counts an empty
+ * line in pasted text twice.
+ */
+function typed(element: HTMLElement): string {
+  let text = "";
+  const read = (node: Node) => {
+    for (const child of node.childNodes) {
+      if (child.nodeType === Node.TEXT_NODE) text += child.textContent ?? "";
+      else if (child.nodeName === "BR") text += "\n";
+      else {
+        if (text && !text.endsWith("\n")) text += "\n";
+        read(child);
+      }
+    }
+  };
+  read(element);
+  return text.replace(/\n$/, "");
+}
 
 /** The text a reader sees. He clicks in it and types, with no mode to enter first. */
 function Editable({
@@ -108,6 +126,16 @@ function Editable({
       spellCheck={false}
       className={`-mx-1.5 min-h-[1lh] cursor-text rounded-sm px-1.5 whitespace-pre-wrap outline-primary hover:bg-primary/10 focus:bg-transparent focus:outline-2 ${className}`}
       onInput={(event) => onChange(typed(event.currentTarget))}
+      onPaste={(event) => {
+        if (!oneLine) return;
+        // A line break in a field would end it, and the rest would read as another field.
+        event.preventDefault();
+        const line = event.clipboardData
+          .getData("text/plain")
+          .replace(/\s*[\r\n]+\s*/g, " ")
+          .trim();
+        document.execCommand("insertText", false, line);
+      }}
       onKeyDown={(event) => {
         if (oneLine && event.key === "Enter" && !event.metaKey && !event.ctrlKey) {
           event.preventDefault();

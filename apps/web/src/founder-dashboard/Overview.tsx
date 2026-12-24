@@ -426,7 +426,7 @@ function CompanyOverview({
   const dayLabel = useDayLabel(now);
   const { groupKey } = plan;
   const obstacles = facts.horizon.bottlenecks?.trim();
-  const recent = past.flatMap((day) => bunch(day.entries.filter(isAchievement))).slice(0, 4);
+  const recent = past.flatMap((day) => bunch(day.entries.filter(isAchievement), 2)).slice(0, 4);
   const isNew = (entry: Entry) => lastVisit > 0 && entry.at > lastVisit;
 
   return (
@@ -518,18 +518,19 @@ function CompanyOverview({
             <ul className="space-y-2.5">
               {recent.map(({ entry, more }) => (
                 <li key={entry.key} className="flex items-baseline justify-between gap-4">
-                  <span className="line-clamp-2 min-w-0 leading-snug">
-                    {entry.kind === "out" && entry.row?.operation
-                      ? gt`Email sent: ${{ subject: entry.title }}`
-                      : entry.title}
-                    {isNew(entry) && (
-                      <Badge variant="info" size="sm" className="ml-2">
-                        <T>New</T>
-                      </Badge>
-                    )}
+                  <span className="min-w-0 leading-snug">
+                    <span className="line-clamp-2">
+                      {entry.kind === "out" && entry.row?.operation
+                        ? gt`Email sent: ${{ subject: entry.title }}`
+                        : entry.title}
+                      {isNew(entry) && (
+                        <Badge variant="info" size="sm" className="ml-2">
+                          <T>New</T>
+                        </Badge>
+                      )}
+                    </span>
                     {more.length > 0 && (
-                      <span className="text-muted-foreground">
-                        {" "}
+                      <span className="text-xs text-muted-foreground">
                         {gt`+ ${{ n: more.length }} more from ${{ team: entry.note ?? "" }}`}
                       </span>
                     )}
@@ -595,6 +596,13 @@ function CompanyCard({
       {facts.numbers.length > 0 && <Numbers facts={facts} compact />}
       {facts.goals ? (
         <Goals facts={facts} compact />
+      ) : facts.steps.length > 0 ? (
+        <Steps
+          steps={facts.steps
+            .filter((step) => step.status !== "done" && (step.at ?? now) >= now - 86_400_000)
+            .slice(0, 4)}
+          now={now}
+        />
       ) : (
         facts.numbers.length === 0 && (
           <p className="leading-snug text-muted-foreground">

@@ -386,7 +386,7 @@ export function Past({
                   {/* A search shows every match. Otherwise a long series is one line that opens. */}
                   {(query
                     ? day.entries.map((entry) => ({ entry, more: [] }))
-                    : bunch(day.entries)
+                    : bunch(day.entries, 3)
                   ).map(({ entry, more }) => (
                     <Fragment key={entry.key}>
                       <EntryRow entry={entry} showCompany={showCompany} />

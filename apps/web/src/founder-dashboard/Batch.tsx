@@ -78,6 +78,10 @@ function useStateLabel() {
     switch (state) {
       case "yes":
         return gt`Yes`;
+      case "noted":
+        return gt`With your comment`;
+      case "empty":
+        return gt`The text is empty`;
       case "edited":
         return gt`With your changes`;
       case "out":
@@ -95,7 +99,7 @@ function useStateLabel() {
 function StateMark({ state }: { state: PieceState }) {
   const Icon =
     state === "edited" ? PencilIcon : state === "out" || state === "no" ? XIcon : CheckIcon;
-  return state === "open" ? null : (
+  return state === "open" || state === "empty" ? null : (
     <Icon
       aria-hidden
       className={`size-3.5 shrink-0 ${state === "out" || state === "no" ? "text-muted-foreground" : "text-success"}`}
@@ -158,9 +162,9 @@ export function BatchTiles({
             </div>
             <div className="px-2.5 py-2">
               <p className="line-clamp-2 text-xs leading-snug font-medium">{piece.title}</p>
-              <p className="mt-1 flex items-center gap-1 text-xs text-muted-foreground">
+              <p className="mt-1 flex items-start gap-1 text-xs text-muted-foreground">
                 {label && <StateMark state={state} />}
-                <span className="min-w-0 flex-1 truncate">{label ?? piece.ask.when}</span>
+                <span className="min-w-0 flex-1">{label ?? piece.ask.when}</span>
                 {platforms.map((platform) => (
                   <PlatformMark key={platform} platform={platform} small />
                 ))}
@@ -183,22 +187,34 @@ export function BatchTiles({
 const FOLD_FROM = 420;
 
 /** The beginning of a long text, with the rest one click away. Editing it opens it too. */
-function Folded({ long, children }: { long: boolean; children: ReactNode }) {
-  const [open, setOpen] = useState(false);
+function Folded({
+  long,
+  all,
+  children,
+}: {
+  long: boolean;
+  /** Every text is open at once. */
+  all: boolean;
+  children: ReactNode;
+}) {
+  const [mine, setOpen] = useState(false);
+  const open = all || mine;
   if (!long) return children;
   return (
     <div onFocusCapture={() => setOpen(true)}>
       <div className={open ? "" : "max-h-72 overflow-hidden mask-b-from-70%"}>{children}</div>
-      <Button
-        size="xs"
-        variant="ghost-muted"
-        aria-expanded={open}
-        onClick={() => setOpen(!open)}
-        className="mt-1"
-      >
-        <ChevronDownIcon className={open ? "rotate-180" : ""} />
-        {open ? <T>Show less</T> : <T>Read all of it</T>}
-      </Button>
+      {!all && (
+        <Button
+          size="xs"
+          variant="ghost-muted"
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+          className="mt-1"
+        >
+          <ChevronDownIcon className={open ? "rotate-180" : ""} />
+          {open ? <T>Show less</T> : <T>Read all of it</T>}
+        </Button>
+      )}
     </div>
   );
 }
@@ -227,8 +243,24 @@ export function BatchPieces({
 }) {
   const gt = useGT();
   const stateLabel = useStateLabel();
+  const [allOpen, setAllOpen] = useState(false);
+  const isLong = (piece: BatchPiece) =>
+    pieces.length > 3 && (piece.original?.body.length ?? 0) > FOLD_FROM;
   return (
     <div className="divide-y divide-border">
+      {pieces.filter(isLong).length > 1 && (
+        <div className="pb-3">
+          <Button
+            size="sm"
+            variant="outline"
+            aria-pressed={allOpen}
+            onClick={() => setAllOpen(!allOpen)}
+          >
+            <ChevronDownIcon className={allOpen ? "rotate-180" : ""} />
+            {allOpen ? <T>Show only the beginnings</T> : <T>Open all the texts</T>}
+          </Button>
+        </div>
+      )}
       {pieces.map((piece, index) => {
         const state = states[index] ?? "open";
         const draft = drafts[piece.key];
@@ -240,7 +272,7 @@ export function BatchPieces({
             id={`piece:${decisionId}:${piece.key}`}
             aria-label={piece.title}
             data-about={piece.title}
-            className={`scroll-mt-4 first:pt-0 last:pb-0 ${
+            className={`scroll-mt-4 last:pb-0 ${
               piece.choices.length ? "space-y-2 py-3.5" : "space-y-3 py-5"
             }`}
           >
@@ -257,13 +289,15 @@ export function BatchPieces({
                   </span>
                 )}
               </h3>
-              {(state === "edited" || state === "out") && (
-                <span className="flex items-center gap-1 text-xs text-muted-foreground">
+              {(state === "edited" || state === "out" || state === "empty") && (
+                <span
+                  className={`flex items-center gap-1 text-xs ${state === "empty" ? "text-warning" : "text-muted-foreground"}`}
+                >
                   <StateMark state={state} />
                   {stateLabel(state)}
                 </span>
               )}
-              {state === "edited" && (
+              {!draft?.out && (draft?.body !== undefined || draft?.headers) && (
                 <Button
                   size="xs"
                   variant="ghost-muted"
@@ -274,7 +308,7 @@ export function BatchPieces({
                   <T>Undo</T>
                 </Button>
               )}
-              {!draft?.out && piece.original && state !== "edited" && (
+              {!draft?.out && piece.original && state !== "edited" && state !== "empty" && (
                 <Button
                   size="xs"
                   variant="ghost-muted"
@@ -332,7 +366,7 @@ export function BatchPieces({
               </div>
             ) : (
               (piece.artifact || piece.ask.copy || (piece.ask.images?.length ?? 0) > 0) && (
-                <Folded long={pieces.length > 3 && (piece.original?.body.length ?? 0) > FOLD_FROM}>
+                <Folded long={isLong(piece)} all={allOpen}>
                   <DecisionArtifactPreview
                     artifact={piece.artifact}
                     companyName={companyName}

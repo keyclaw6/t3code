@@ -199,36 +199,40 @@ function Why({
 }) {
   const [first = "", ...rest] = text.trim().split(/\n\s*\n/);
   const more = rest.join("\n\n");
-  const line = (
-    <span className="min-w-0 flex-1 leading-relaxed">
-      <span className="font-semibold">
-        <T>Why:</T>
-      </span>{" "}
-      {plainDisplayText(first)}
-    </span>
-  );
   return (
-    <section data-why className="max-w-prose rounded-lg bg-foreground/5">
-      {more ? (
-        <button
-          type="button"
-          aria-expanded={open}
-          onClick={() => onOpen(!open)}
-          className="flex w-full items-start gap-2 rounded-lg px-3.5 py-2.5 text-left hover:bg-foreground/5"
-        >
-          {line}
-          <ChevronDownIcon
-            aria-hidden
-            className={`mt-1 size-4 shrink-0 text-muted-foreground transition-transform ${open ? "rotate-180" : ""}`}
-          />
-        </button>
-      ) : (
-        <p className="flex px-3.5 py-2.5">{line}</p>
-      )}
+    <section
+      data-why
+      data-about="Why"
+      className="max-w-prose rounded-lg bg-foreground/5 px-3.5 py-2.5"
+    >
+      {/* The line is plain text, so he can mark it and say what he thinks of it. */}
+      <div className="flex items-start gap-2">
+        <p className="min-w-0 flex-1 leading-relaxed">
+          <span className="font-semibold">
+            <T>Why:</T>
+          </span>{" "}
+          {plainDisplayText(first)}
+        </p>
+        {more && (
+          <Button
+            size="xs"
+            variant="ghost-muted"
+            aria-expanded={open}
+            onClick={() => onOpen(!open)}
+            className="shrink-0"
+          >
+            {open ? <T>Less</T> : <T>More</T>}
+            <ChevronDownIcon className={open ? "rotate-180" : ""} />
+          </Button>
+        )}
+      </div>
       {more && open && (
-        <div className="px-3.5 pb-3">
-          <FounderMarkdown text={more} project={space.project} documentPath={documentPath} />
-        </div>
+        <FounderMarkdown
+          text={more}
+          project={space.project}
+          documentPath={documentPath}
+          className="mt-2"
+        />
       )}
     </section>
   );
@@ -415,9 +419,11 @@ export function DecisionCard({
   const total = batch && !outdated ? readBatch({ ...draft, choice }, batch, all) : null;
   const reply = total ?? answer;
   const needsWords = total ? total.incomplete : answer.needsWords;
-  const kept = answer.rewriting
-    ? null
-    : readAnswer({ ...draft, choice: "" }, null, original).hasRewrite;
+  // Changes he made that a no, or a choice such as "wait", leaves behind.
+  const kept = batch
+    ? all === "no" &&
+      readBatch({ ...draft, choice: "" }, batch, null).states.some((state) => state === "edited")
+    : !answer.rewriting && readAnswer({ ...draft, choice: "" }, null, original).hasRewrite;
   const sending = draft.status === "sending";
   const actorReady = boardMembers.length <= 1 || Boolean(actor);
   const sendDisabled =
@@ -476,7 +482,7 @@ export function DecisionCard({
     recordSaid({
       groupKey: entry.groupKey,
       about: plainDisplayText(decision.title),
-      text: reply.text,
+      text: total?.summary ?? answer.text,
       environmentId: route.thread.environmentId,
       threadId: route.thread.id,
       decisionId: decision.id,
@@ -535,6 +541,10 @@ export function DecisionCard({
 
   const since = item ? waitingSince(item) : null;
   const due = item ? reasonLabel(item.reason) : null;
+  const showPiece = (key: string) =>
+    document
+      .getElementById(`piece:${decision.id}:${key}`)
+      ?.scrollIntoView({ block: "start", behavior: "smooth" });
   const mainEditor = editorId(decision.id, MAIN_PIECE);
   const edit =
     original !== null && answerable
@@ -548,22 +558,19 @@ export function DecisionCard({
   // What a yes or no to all is about: the finished pieces he has not touched. Never a small choice.
   const texts = batch?.filter((piece) => !piece.choices.length).length ?? 0;
   const rest =
-    batch?.filter(
-      ({ key, choices }, index) =>
-        !choices.length && !draft.pieces[key]?.out && total?.states[index] !== "edited",
-    ).length ?? 0;
-  // Small choices with the same options can be settled in one click, and one changed after.
-  const sameChoices =
-    batch && !approvable && new Set(batch.map((piece) => piece.choices.join("\n"))).size === 1
-      ? batch[0]!.choices
-      : null;
+    total && batch
+      ? readBatch({ ...draft, choice: "" }, batch, "yes").states.filter(
+          (state) => state === "yes" || state === "noted",
+        ).length
+      : 0;
   const comments = draft.notes.filter((note) => note.text.trim()).length;
   const sendLabel = () => {
     if (total) {
-      const { yes, edited, out, picked } = total.counts;
-      if (all === "no") return gt`Send: no to all`;
+      const { yes, noted, edited, out, picked } = total.counts;
       const said = [
+        all === "no" && gt`no to all`,
         yes > 0 && gt`${{ n: yes }} yes`,
+        noted > 0 && gt`${{ n: noted }} with a comment`,
         edited > 0 && gt`${{ n: edited }} with my wording`,
         picked > 0 && gt`${{ n: picked }} answered`,
         out > 0 && gt`${{ n: out }} left out`,
@@ -682,7 +689,14 @@ export function DecisionCard({
           write({
             notes: [
               ...draft.notes,
-              { id: newMessageId(), groupKey: entry.groupKey, about, quote, text: "" },
+              {
+                id: newMessageId(),
+                groupKey: entry.groupKey,
+                about,
+                piece: batch?.find((piece) => piece.title === about)?.key,
+                quote,
+                text: "",
+              },
             ],
           });
         }}
@@ -773,11 +787,7 @@ export function DecisionCard({
                   pieces={batch}
                   states={total?.states ?? []}
                   space={space}
-                  onOpen={(key) =>
-                    document
-                      .getElementById(`piece:${decision.id}:${key}`)
-                      ?.scrollIntoView({ block: "start", behavior: "smooth" })
-                  }
+                  onOpen={showPiece}
                 />
               )}
               <BatchPieces
@@ -811,11 +821,15 @@ export function DecisionCard({
             <div className="space-y-1.5">
               {edit && (
                 <div className="flex min-h-7 items-center justify-between gap-2 text-xs text-muted-foreground">
-                  {answer.hasRewrite || kept ? (
+                  {answer.hasRewrite || answer.emptied || kept ? (
                     <>
                       <span className="flex items-center gap-1.5 text-foreground">
                         <PencilIcon className="size-3.5 text-success" aria-hidden />
-                        <T>Changed by you</T>
+                        {answer.emptied ? (
+                          <T>Something is empty that cannot be</T>
+                        ) : (
+                          <T>Changed by you</T>
+                        )}
                       </span>
                       <Button
                         size="xs"
@@ -919,6 +933,8 @@ export function DecisionCard({
                 {choices.length > 0 && (
                   <div className="flex flex-wrap gap-2 @2xl:flex-col">
                     {choices.map((option) => {
+                      // Every piece is changed or left out, so there is nothing left to say yes to.
+                      if (batch && option === YES_TO_ALL && rest === 0) return null;
                       const selected = choice === option;
                       return (
                         <Button
@@ -948,30 +964,6 @@ export function DecisionCard({
                         </Button>
                       );
                     })}
-                  </div>
-                )}
-
-                {sameChoices && (
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className={muted}>
-                      <T>All:</T>
-                    </span>
-                    {sameChoices.map((option) => (
-                      <Button
-                        key={option}
-                        size="xs"
-                        variant="outline"
-                        onClick={() =>
-                          write({
-                            pieces: Object.fromEntries(
-                              batch!.map(({ key }) => [key, { choice: option }]),
-                            ),
-                          })
-                        }
-                      >
-                        {option}
-                      </Button>
-                    ))}
                   </div>
                 )}
 
@@ -1051,12 +1043,13 @@ export function DecisionCard({
 
                 <Button
                   type="submit"
-                  className="w-full"
+                  size="multiline"
+                  className="w-full justify-center"
                   variant={sendDisabled ? "outline" : "default"}
                   disabled={sendDisabled}
                 >
                   <SendIcon />
-                  <span className="truncate">{sendLabel()}</span>
+                  <span className="min-w-0 text-balance">{sendLabel()}</span>
                 </Button>
                 {!targetThread ? (
                   <p className={muted}>
@@ -1065,12 +1058,26 @@ export function DecisionCard({
                 ) : (
                   <SendState status={canSend ? draft.status : "readonly"} />
                 )}
+                {answer.emptied && !total && (
+                  <p className="text-xs text-warning">
+                    <T>Write what should go out, or undo.</T>
+                  </p>
+                )}
                 {total?.incomplete && (
                   <p className={muted}>
-                    {approvable && all === null && rest > 0 ? (
+                    {all === null && rest > 0 ? (
                       <T>Say yes or no to the rest, then send.</T>
                     ) : (
-                      gt`${{ n: total.counts.open }} left to answer.`
+                      <button
+                        type="button"
+                        className="text-warning underline underline-offset-2"
+                        onClick={() => {
+                          const at = total.states.findIndex((s) => s === "open" || s === "empty");
+                          showPiece(batch![at]!.key);
+                        }}
+                      >
+                        {gt`${{ n: total.counts.open }} left to answer`}
+                      </button>
                     )}
                   </p>
                 )}

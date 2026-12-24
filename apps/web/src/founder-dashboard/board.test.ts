@@ -23,6 +23,7 @@ import {
   sharesSubject,
   shorten,
   type PastEntry,
+  type PieceDraft,
 } from "./board";
 import { parseDecisionFile } from "./decisions";
 import { buildAttentionQueue, findOpenTurns } from "./scope";
@@ -230,6 +231,15 @@ describe("the board's own reading", () => {
         "Use exactly this text:\n\nTo: dennis@clemenslaw.dk\nSubject: Advokatbrief\n\nHej Dennis",
       );
       expect(answer.text).not.toContain("Morten");
+      // A change in the text alone still carries the whole mail, and a mail needs a recipient.
+      const read = (main: PieceDraft) =>
+        readAnswer({ ...EMPTY_ANSWER, pieces: { main } }, null, mail);
+      expect(read({ body: "Kære Dennis" }).text).toContain("Subject: Brief\n\nKære Dennis");
+      expect(read({ headers: { To: "" } })).toMatchObject({
+        hasRewrite: false,
+        emptied: true,
+        needsWords: true,
+      });
     });
 
     it("sends remarks on quoted words without a yes", () => {
@@ -251,7 +261,7 @@ describe("the board's own reading", () => {
       line("Marketing", "A mail", "out"),
       line("Marketing", "Film 1"),
     ];
-    expect(bunch(day).map(({ entry, more }) => [entry.title, more.length])).toEqual([
+    expect(bunch(day, 1).map(({ entry, more }) => [entry.title, more.length])).toEqual([
       ["Film 3", 2],
       ["New front page", 0],
       ["A mail", 0],
@@ -294,12 +304,44 @@ describe("the board's own reading", () => {
     it("never says yes to an emptied text, and a no to all sends no rewrite", () => {
       const pieces = { "note-1": { body: " " }, "note-2": { body: "Mit opslag" } };
       const yes = readBatch({ ...EMPTY_ANSWER, pieces }, posts, "yes");
-      expect(yes.states).toEqual(["open", "edited", "yes"]);
+      expect(yes.states).toEqual(["empty", "edited", "yes"]);
       expect(yes.incomplete).toBe(true);
       const no = readBatch({ ...EMPTY_ANSWER, pieces, comment: "Vent til januar." }, posts, "no");
       expect(no.text).not.toContain("Mit opslag");
       expect(no.text).toMatch(/^No to all 3\.[\s\S]*Vent til januar\.$/);
       expect(no.outcome).toBe("rejected");
+    });
+
+    it("puts what he said about a piece on its line, and no answer to all speaks for a choice", () => {
+      const note = {
+        id: "1",
+        groupKey: "k",
+        about: "Demo",
+        piece: "demo",
+        quote: "To",
+        text: "På dansk.",
+      };
+      const noted = readBatch({ ...EMPTY_ANSWER, notes: [note] }, posts, "yes");
+      expect(noted.text).toContain("- demo: yes, with this comment. On “To”: På dansk.");
+      expect(noted).toMatchObject({
+        outcome: "edited",
+        summary: "Yes to 2, yes to 1 with a comment.",
+      });
+      const all = [...posts, { key: "later", original: null, choices: ["Ja (anbefalet)", "Nej"] }];
+      const pieces = {
+        later: { choice: "Ja (anbefalet)" },
+        demo: { out: true, words: "For teknisk" },
+      };
+      const no = readBatch({ ...EMPTY_ANSWER, pieces }, all, "no");
+      expect(no.text).toMatch(/^No to all 3, 1 answered\./);
+      expect(no.text).toContain("- later: Ja");
+      expect(no.text).toContain("- demo: no. “For teknisk”");
+      // Leaving every one of them out is a no, however he got there.
+      const gone = Object.fromEntries(posts.map(({ key }) => [key, { out: true }]));
+      expect(readBatch({ ...EMPTY_ANSWER, pieces: gone }, posts, null)).toMatchObject({
+        outcome: "rejected",
+        incomplete: false,
+      });
     });
 
     it("answers small choices one by one, or in his own words", () => {

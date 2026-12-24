@@ -99,7 +99,8 @@ Each page answers one question of the founder's, and nothing else gets a page:
 How he answers:
 
 - Every text can be changed where it stands (`Editable` in `DecisionArtifact.tsx`), also a mail's To, Cc
-  and Subject. The message carries the whole text as he left it, so no agent has to apply a change.
+  and Subject. The message carries the whole text as he left it, a mail's fields included, so no agent
+  has to apply a change.
 - A question with several `items` is one answer (`readBatch` in `board.ts`): a yes or no to all, with
   single pieces changed or left out, sent as one message with a line for each piece.
 - Choosing never sends. Send says what will be sent.
