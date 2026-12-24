@@ -1,7 +1,8 @@
 import { T, useGT } from "gt-react";
 import { ExternalLinkIcon } from "lucide-react";
-import type { CSSProperties } from "react";
+import { useEffect, useRef, type CSSProperties } from "react";
 import { Badge } from "~/components/ui/badge";
+import type { OriginalText, PieceDraft } from "./board";
 import {
   parseHeaderedCopy,
   reflowCopyText,
@@ -18,7 +19,7 @@ export const PLATFORM_NAME: Record<ArtifactPlatform, string> = {
   linkedin: "LinkedIn",
 };
 
-const LIGHT_PREVIEW_STYLE = {
+export const LIGHT_PREVIEW_STYLE = {
   "--background": "#ffffff",
   "--card": "#ffffff",
   "--contrast-card-foreground": "#111827",
@@ -28,20 +29,33 @@ const LIGHT_PREVIEW_STYLE = {
   "--contrast-border": "#e4e4e7",
 } as CSSProperties;
 
+/** Lets him change a text where he reads it. */
 export interface CopyEdit {
-  readonly value: string;
-  readonly onChange: (next: string) => void;
+  /** Names the text on the page, so a button elsewhere can put the cursor in it. */
+  readonly id: string;
+  readonly piece: PieceDraft | undefined;
+  readonly onChange: (change: Partial<PieceDraft>) => void;
   readonly disabled: boolean;
 }
 
-/** The part of a hashed copy section he may rewrite in the preview: never the mail headers. */
-export function editableText(artifact: DecisionArtifact | null, copyText: string): string {
-  return reflowCopyText(
-    artifact?.type === "email" || artifact?.type === "page"
-      ? parseHeaderedCopy(copyText).body
-      : copyText,
-  );
+const hasFields = (artifact: DecisionArtifact | null) =>
+  artifact?.type === "email" || artifact?.type === "page";
+
+/** The text the agents bound to a question, split into its fields and its body. */
+export function originalText(artifact: DecisionArtifact | null, copyText: string): OriginalText {
+  const { headers, body } = hasFields(artifact)
+    ? parseHeaderedCopy(copyText)
+    : { headers: [], body: copyText };
+  return { headers, body: reflowCopyText(body) };
 }
+
+/** Who it is from is the agents' to set, and a file cannot be attached by writing its name. */
+function canChangeField(artifact: DecisionArtifact | null, key: string): boolean {
+  return artifact?.type === "page" || /^(?:to|cc|bcc|subject)$/i.test(key);
+}
+
+/** Text with marks for bold, links or lists reads better drawn than as it is typed. */
+const isMarkedUp = (text: string) => /\*\*|__|`|\]\(|^#{1,4}\s|^\s*\|/m.test(text);
 
 function initials(name: string): string {
   return (
@@ -54,18 +68,67 @@ function initials(name: string): string {
   );
 }
 
-/** The text a reader sees. He can rewrite it right here instead of describing a change. */
+const typed = (element: HTMLElement) => element.innerText.replace(/\n$/, "");
+
+/** The text a reader sees. He clicks in it and types, with no mode to enter first. */
+function Editable({
+  id,
+  label,
+  value,
+  onChange,
+  disabled,
+  oneLine = false,
+  className = "",
+}: {
+  id?: string | undefined;
+  label: string;
+  value: string;
+  onChange: (next: string) => void;
+  disabled: boolean;
+  oneLine?: boolean;
+  className?: string;
+}) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  // The browser owns the text while he types, so the cursor stays put. Only a change from
+  // elsewhere, such as an undo, is written back.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- an editable element's text is DOM state outside React
+  useEffect(() => {
+    const element = ref.current;
+    if (element && typed(element) !== value) element.textContent = value;
+  }, [value]);
+  return (
+    <div
+      ref={ref}
+      id={id}
+      role="textbox"
+      aria-label={label}
+      aria-multiline={!oneLine}
+      contentEditable={disabled ? false : "plaintext-only"}
+      suppressContentEditableWarning
+      spellCheck={false}
+      className={`-mx-1.5 min-h-[1lh] cursor-text rounded-sm px-1.5 whitespace-pre-wrap outline-primary hover:bg-primary/10 focus:bg-transparent focus:outline-2 ${className}`}
+      onInput={(event) => onChange(typed(event.currentTarget))}
+      onKeyDown={(event) => {
+        if (oneLine && event.key === "Enter" && !event.metaKey && !event.ctrlKey) {
+          event.preventDefault();
+        }
+        if (event.key === "Escape") event.currentTarget.blur();
+      }}
+    />
+  );
+}
+
 function Copy({ text, edit }: { text: string; edit?: CopyEdit | undefined }) {
   const gt = useGT();
   if (edit) {
     return (
-      <textarea
-        autoFocus
-        aria-label={gt`Edit the text`}
-        className="-mx-2 block w-[calc(100%+1rem)] resize-none bg-muted px-2 py-1 text-sm leading-relaxed text-foreground field-sizing-content outline-2 outline-primary"
-        value={edit.value}
+      <Editable
+        id={edit.id}
+        label={gt`The text. Click to change it.`}
+        value={edit.piece?.body ?? text}
+        onChange={(body) => edit.onChange({ body })}
         disabled={edit.disabled}
-        onChange={(event) => edit.onChange(event.target.value)}
+        className="text-sm leading-relaxed text-foreground"
       />
     );
   }
@@ -73,6 +136,33 @@ function Copy({ text, edit }: { text: string; edit?: CopyEdit | undefined }) {
     <div className="space-y-3 text-sm leading-relaxed whitespace-pre-line text-foreground">
       {text}
     </div>
+  );
+}
+
+/** One field of a mail or a page. An emptied one is left out of what is sent. */
+function Field({
+  artifact,
+  name,
+  value,
+  edit,
+  className = "",
+}: {
+  artifact: DecisionArtifact;
+  name: string;
+  value: string;
+  edit?: CopyEdit | undefined;
+  className?: string;
+}) {
+  if (!edit || !canChangeField(artifact, name)) return <span className={className}>{value}</span>;
+  return (
+    <Editable
+      label={name}
+      value={edit.piece?.headers?.[name] ?? value}
+      onChange={(next) => edit.onChange({ headers: { ...edit.piece?.headers, [name]: next } })}
+      disabled={edit.disabled}
+      oneLine
+      className={`min-w-0 flex-1 ${className}`}
+    />
   );
 }
 
@@ -163,7 +253,7 @@ export function DecisionArtifactPreview({
 
         {copyText && (
           <div className="px-4 pb-4">
-            <Copy text={editableText(artifact, copyText)} edit={edit} />
+            <Copy text={originalText(artifact, copyText).body} edit={edit} />
           </div>
         )}
 
@@ -199,9 +289,9 @@ export function DecisionArtifactPreview({
     const coverPath = artifact.cover ?? images.find((p) => /cover|\/li-|\/fb-/i.test(p));
     const logoPath = artifact.logo ?? images.find((p) => /logo/i.test(p));
     const extraImages = images.filter((p) => p !== coverPath && p !== logoPath);
-    const nameField =
-      parsed.headers.find((h) => /^(?:name|navn)$/i.test(h.key))?.value ?? publisher;
-    const taglineField = parsed.headers.find((h) => /^(?:tagline|slogan)$/i.test(h.key))?.value;
+    const nameHeader = parsed.headers.find((h) => /^(?:name|navn)$/i.test(h.key));
+    const nameField = nameHeader?.value ?? publisher;
+    const tagline = parsed.headers.find((h) => /^(?:tagline|slogan)$/i.test(h.key));
     const otherFields = parsed.headers.filter(
       (h) => !/^(?:name|navn|tagline|slogan)$/i.test(h.key),
     );
@@ -253,9 +343,27 @@ export function DecisionArtifactPreview({
                 )}
               </div>
               <div className="min-w-0 flex-1 pb-0.5">
-                <div className="text-lg font-bold leading-tight text-foreground">{nameField}</div>
-                {taglineField && (
-                  <div className="mt-0.5 text-sm text-muted-foreground">{taglineField}</div>
+                <div className="text-lg font-bold leading-tight text-foreground">
+                  {nameHeader ? (
+                    <Field
+                      artifact={artifact}
+                      name={nameHeader.key}
+                      value={nameHeader.value}
+                      edit={edit}
+                    />
+                  ) : (
+                    nameField
+                  )}
+                </div>
+                {tagline && (
+                  <div className="mt-0.5 text-sm text-muted-foreground">
+                    <Field
+                      artifact={artifact}
+                      name={tagline.key}
+                      value={tagline.value}
+                      edit={edit}
+                    />
+                  </div>
                 )}
               </div>
             </div>
@@ -265,7 +373,9 @@ export function DecisionArtifactPreview({
                 {otherFields.map((f) => (
                   <div key={`${f.key}:${f.value}`}>
                     <dt className="font-medium text-muted-foreground">{f.key}</dt>
-                    <dd className="text-foreground">{f.value}</dd>
+                    <dd className="text-foreground">
+                      <Field artifact={artifact} name={f.key} value={f.value} edit={edit} />
+                    </dd>
                   </div>
                 ))}
               </dl>
@@ -331,13 +441,15 @@ export function DecisionArtifactPreview({
               return (
                 <div key={h.id} className={`flex gap-2 ${lower === "subject" ? "pt-1" : ""}`}>
                   <span className="w-20 shrink-0 font-medium text-muted-foreground">{h.key}</span>
-                  <span
+                  <Field
+                    artifact={artifact}
+                    name={h.key}
+                    value={h.value}
+                    edit={edit}
                     className={
                       prominent ? "font-semibold text-foreground" : "text-muted-foreground"
                     }
-                  >
-                    {h.value}
-                  </span>
+                  />
                 </div>
               );
             })}
@@ -427,10 +539,8 @@ export function DecisionArtifactPreview({
       )}
       {copyText && (
         <div className="rounded-lg border border-border/80 bg-muted/25 p-4">
-          {edit ? (
-            <div style={LIGHT_PREVIEW_STYLE}>
-              <Copy text={copyText} edit={edit} />
-            </div>
+          {edit && (!isMarkedUp(copyText) || edit.piece?.body !== undefined) ? (
+            <Copy text={originalText(artifact, copyText).body} edit={edit} />
           ) : (
             <FounderMarkdown text={copyText.trimEnd()} project={project} onDigest={onDigest} />
           )}

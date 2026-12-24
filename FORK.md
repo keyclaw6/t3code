@@ -86,23 +86,35 @@ server, RPC, provider, generated route, dependency, lockfile or service edits.
 
 Each page answers one question of the founder's, and nothing else gets a page:
 
-- **Overview** (`Overview.tsx`): where is the company? What needs him by category, where it stands,
-  the two-month goals, what is in the way and whose move it is, the next two weeks, what runs now
-  and what just finished. With several companies: one row each.
-- **Needs you** (`NeedsYou.tsx`, `DecisionCard.tsx`): the work on the left, his answer on the right.
-  Categories are the kind of attention: Answer, Decide, Approve, Do yourself. Choosing an answer
-  never sends it. "Change the text" makes the preview itself editable.
-- **Past** (`Past.tsx`): what happened, by day: his answers, results, what went out. Routine
-  bookkeeping is counted, not listed.
+- **Overview** (`Overview.tsx`): what to begin with, as at most a few cards, and the rest by kind.
+  Then where the company stands: its numbers, goals, what is in the way and whose move it is, the next
+  two weeks and what just finished. With several companies: one card each, side by side.
+- **Needs you** (`NeedsYou.tsx`, `DecisionCard.tsx`, `Batch.tsx`): the list on the left, which scrolls on
+  its own, one question on the right. Read from the top: what it is about, the reason in one line that
+  opens for more, the exact mail, post or picture, and his answer beside it.
+- **Past** (`Past.tsx`): what happened, by day: his answers, results, what went out. A series from one
+  team in a day is one line that opens. Routine bookkeeping is counted, not listed.
 - **Company** (`Company.tsx`, once one company is picked): plan, teams, rules.
+
+How he answers:
+
+- Every text can be changed where it stands (`Editable` in `DecisionArtifact.tsx`), also a mail's To, Cc
+  and Subject. The message carries the whole text as he left it, so no agent has to apply a change.
+- A question with several `items` is one answer (`readBatch` in `board.ts`): a yes or no to all, with
+  single pieces changed or left out, sent as one message with a line for each piece.
+- Choosing never sends. Send says what will be sent.
 
 One way to talk back (`Feedback.tsx`): select any text and comment, or write in the bar under the
 page. Comments go to the company's recorded lead thread, else its newest conversation, one message
-per company (`formatFeedback` in `board.ts`). On Needs you, selected text joins the answer instead.
+per company (`formatFeedback` in `board.ts`). On Needs you, selected text joins the answer instead,
+with the name of the piece it stands in.
 
 `board.ts` holds the reading rules without React (tests: `board.test.ts`); `scope.ts` the queue.
 Rules worth keeping:
 
+- What to begin with (`buildAttentionQueue`): a date within seven days, then an agent that has stopped,
+  then the company's own ranking, then other dates, then age. Only a long list needs a beginning.
+- The reason is the question's `## Why`. Evidence, numbers and the raw record are the agents' notes.
 - A conversation an agent finished and left open is his turn (`isOpenTurn`): agents settle theirs
   when nothing is left. Pinned, snoozed, scheduled and lead conversations do not count.
 - A question file nobody can act on (unreadable, or different on two machines) is the agents' to
@@ -140,7 +152,8 @@ authorization, execution, or delivery to a customer.
 | `decisions/*.md`                                    | v2 / v2.2 fenced ` ```json decision ` block (`status`, `version`/`presented`/`prepared`, `origin`, `quick`, `urgent`, `lane`, `reversibility`, `readyAt`, `publishAt`, `task`, `commit`, `artifact` with typed `post`/`email`/`page`/`choices`/`diff` preview, `reviews[]`, `preview`, `copy`, `images`, `choices`, `items`) plus Layer 0 body, `## Depth 1`, `## Depth 2`; also parses legacy Klarkladde bullet-header decision records safely without confusing unsent replacement drafts for open asks. Reads newest 60 files per checkout. |
 | `departments/*/STATE.md`                            | The department and its own notes (**Company**, Teams). What it achieved comes from `board/happened.md`, matched on its name.                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `lead/PLAN.md`, `VISION.md`, `lead/go-to-market.md` | 3-horizon plan. **Overview** draws its `visual kpi` / `bars` / `timeline` blocks and reads bottlenecks written as `1. **Title:** text. *Unblocks:* text` ("your" in the last part makes it his move). Key numbers a goal already shows are left out. **Company** shows the full text through `FounderMarkdown`.                                                                                                                                                                                                                                |
-| `lead/NON-GOALS.md`, `AUTHORITY.md`                 | What agents decide, what goes out without him, what waits for him, the spending limit and what he said never to do (**Company**, Rules), one line per rule with the wording behind it.                                                                                                                                                                                                                                                                                                                                                         |
+| `board/rules.md`                                    | The rules in one plain line each, under `## Agents decide`, `## Goes out without you` and `## Waits for you` (**Company**, Rules).                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `lead/NON-GOALS.md`, `AUTHORITY.md`                 | The full rules word for word, the spending limit and what he said never to do (**Company**, Rules).                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `lead/missions/*.md`                                | Big jobs under way (`# <title>`, `## Now`, optional thread binding), in **Company**, Plan.                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `DECISIONS.md`, `docs/DECISIONS.md`                 | Standing decisions (Markdown table or dated `##` sections), folded at the end of **Past**.                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `lead/STATE.md`                                     | Optional executive lead state (`## Lead thread` explicit `origin` pointer for silent reply routing without relying on thread titles).                                                                                                                                                                                                                                                                                                                                                                                                          |

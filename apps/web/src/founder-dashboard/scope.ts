@@ -25,6 +25,7 @@ import {
   type ParsedDecision,
   type TimedLane,
 } from "./decisions";
+import { dayOffset } from "./board";
 import { cardVersionKey, SENT_EXPIRY_MS } from "./local";
 import type { Outbound, Pending } from "./records";
 
@@ -386,6 +387,8 @@ export interface CompanyPlanSummary<
   readonly vision: string | null | undefined;
   readonly goToMarket: string | null | undefined;
   readonly nonGoals: readonly NonGoalEntry[] | null | undefined;
+  /** The rules in his words, one short line each. The authority file stays the source. */
+  readonly rules: string | null;
   readonly missions: readonly {
     readonly mission: MissionEntry;
     readonly thread: TSpace["threads"][number] | undefined;
@@ -463,6 +466,7 @@ export function mergeCompanyPlans<
           readonly leadAgents?: string | null | undefined;
           readonly vision: string | null | undefined;
           readonly goToMarket: string | null | undefined;
+          readonly rules?: string | null | undefined;
           readonly nonGoals: readonly NonGoalEntry[] | null | undefined;
           readonly missions: readonly MissionEntry[];
           readonly departments: readonly DepartmentSummary[];
@@ -518,6 +522,7 @@ export function mergeCompanyPlans<
       companyName,
       vision,
       goToMarket,
+      rules: loaded.find((s) => s.files?.rules)?.files?.rules ?? null,
       nonGoals,
       missions: [...missionMap.values()],
       departments: [...departmentMap.values()].toSorted((a, b) => a.name.localeCompare(b.name)),
@@ -760,6 +765,8 @@ export type AttentionItem<
       readonly groupKey: string;
       readonly companyName: string;
       readonly need: NeedKind;
+      /** Among the few to begin with, whatever kind of attention it takes. */
+      readonly first: boolean;
       readonly urgent: boolean;
       readonly deadlineMs: number | null;
       readonly readyMs: number;
@@ -775,6 +782,8 @@ export type AttentionItem<
       readonly groupKey: string;
       readonly companyName: string;
       readonly need: NeedKind;
+      /** Among the few to begin with, whatever kind of attention it takes. */
+      readonly first: boolean;
       readonly urgent: boolean;
       readonly deadlineMs: number | null;
       readonly readyMs: number;
@@ -790,6 +799,8 @@ export type AttentionItem<
       readonly groupKey: string;
       readonly companyName: string;
       readonly need: NeedKind;
+      /** Among the few to begin with, whatever kind of attention it takes. */
+      readonly first: boolean;
       readonly urgent: boolean;
       readonly deadlineMs: number | null;
       readonly readyMs: number;
@@ -809,19 +820,27 @@ export type AttentionReason =
   | { readonly kind: "deadline"; readonly text: string };
 
 const FORTY_EIGHT_HOURS_MS = 48 * 3_600_000;
+/** A date this close goes before everything else, and is named by its weekday. */
+const WEEK_DAYS = 7;
+/** How many he is asked to begin with, and how long a list must be before it needs a beginning. */
+const FIRST_COUNT = 3;
+const FIRST_FROM = 6;
 
 function dueAttentionReason(dueMs: number, now: number): AttentionReason {
-  const diffHours = Math.round((dueMs - now) / 3_600_000);
-  if (diffHours < 0) return { kind: "overdue" };
-  if (diffHours <= 24) return { kind: "due_today" };
-  if (diffHours <= 48) return { kind: "due_tomorrow" };
+  const days = dayOffset(dueMs, now);
+  if (dueMs < now) return { kind: "overdue" };
+  if (days === 0) return { kind: "due_today" };
+  if (days === 1) return { kind: "due_tomorrow" };
   return {
     kind: "due_date",
-    date: new Date(dueMs).toLocaleDateString(undefined, { month: "short", day: "numeric" }),
+    date: new Date(dueMs).toLocaleDateString(
+      undefined,
+      days < WEEK_DAYS ? { weekday: "long" } : { month: "short", day: "numeric" },
+    ),
   };
 }
 
-const NEED_ORDER: Record<NeedKind, number> = { answer: 0, decide: 1, approve: 2, do: 3 };
+const NEED_ORDER: Record<NeedKind, number> = { decide: 0, approve: 1, answer: 2, do: 3 };
 
 export interface OpenTurn<TSpace> {
   readonly space: TSpace;
@@ -881,8 +900,8 @@ function isReadyWork(decision: ParsedDecision) {
 }
 
 /**
- * The one queue behind the counts, the Overview and Needs you. Items group by the kind of attention
- * they take. A group holding something due comes first. A decision file nobody can act on (unreadable,
+ * The one queue behind the counts, the Overview and Needs you. The few that matter most come
+ * first, whatever kind of attention they take. The rest follow by kind. A decision file nobody can act on (unreadable,
  * or different on two machines) is the agents' to repair, so it is returned apart as `broken`.
  */
 export function buildAttentionQueue<
@@ -966,7 +985,7 @@ export function buildAttentionQueue<
     const timerMs = armedSoon ? timer.publishAt : null;
     const deadlineMs =
       dueMs !== null && timerMs !== null ? Math.min(dueMs, timerMs) : (dueMs ?? timerMs);
-    const dueSoon = deadlineMs !== null && deadlineMs - input.now <= FORTY_EIGHT_HOURS_MS;
+    const dueSoon = deadlineMs !== null && dayOffset(deadlineMs, input.now) <= WEEK_DAYS;
 
     // With a newer unsent version there is nothing to approve yet, only agents to answer.
     const need: NeedKind =
@@ -977,8 +996,7 @@ export function buildAttentionQueue<
           : isReadyWork(entry.decision)
             ? "approve"
             : "decide";
-    const reason =
-      dueSoon && deadlineMs !== null ? dueAttentionReason(deadlineMs, input.now) : null;
+    const reason = deadlineMs !== null ? dueAttentionReason(deadlineMs, input.now) : null;
 
     const readyMsRaw = entry.decision.readyAt ? Date.parse(entry.decision.readyAt) : NaN;
     items.push({
@@ -987,6 +1005,7 @@ export function buildAttentionQueue<
       groupKey: entry.groupKey,
       companyName: entry.companyName,
       need,
+      first: false,
       urgent: dueSoon,
       deadlineMs,
       readyMs: Number.isFinite(readyMsRaw) ? readyMsRaw : Number.MAX_SAFE_INTEGER,
@@ -1015,7 +1034,7 @@ export function buildAttentionQueue<
   for (const p of input.pending) {
     const dlRaw = p.item.deadline ? Date.parse(p.item.deadline) : NaN;
     const dlMs = Number.isFinite(dlRaw) ? dlRaw : null;
-    const dueSoon = dlMs !== null && dlMs - input.now <= FORTY_EIGHT_HOURS_MS;
+    const dueSoon = dlMs !== null && dayOffset(dlMs, input.now) <= WEEK_DAYS;
     const need: NeedKind = p.item.kind === "errand" ? "do" : "decide";
     items.push({
       kind: "pending",
@@ -1023,6 +1042,7 @@ export function buildAttentionQueue<
       groupKey: p.space.groupKey,
       companyName: p.space.groupName,
       need,
+      first: false,
       urgent: dueSoon,
       deadlineMs: dlMs,
       readyMs: Number.MAX_SAFE_INTEGER,
@@ -1048,6 +1068,7 @@ export function buildAttentionQueue<
         groupKey: space.groupKey,
         companyName: space.groupName,
         need: userActionOnly ? "do" : "answer",
+        first: false,
         urgent: false,
         deadlineMs: null,
         readyMs: Number.isFinite(waitMs) ? waitMs : Number.MAX_SAFE_INTEGER,
@@ -1067,6 +1088,7 @@ export function buildAttentionQueue<
       groupKey: space.groupKey,
       companyName: space.groupName,
       need: "answer",
+      first: false,
       urgent: false,
       deadlineMs: null,
       readyMs: Date.parse(thread.latestRun?.completedAt ?? thread.updatedAt),
@@ -1078,36 +1100,41 @@ export function buildAttentionQueue<
     });
   }
 
-  const urgentNeeds = new Set(items.filter((item) => item.urgent).map((item) => item.need));
-  // An agent that has stopped comes first. A conversation merely left open can wait for decisions.
-  const stopped = items.some((item) => item.kind === "thread" && item.question === null);
-  const rank = (need: NeedKind) =>
-    (need === "answer" && !stopped ? NEED_ORDER.approve + 0.5 : NEED_ORDER[need]) -
-    (urgentNeeds.has(need) ? 10 : 0);
   const holdsBack = (item: AttentionItem<TSpace>) =>
     item.kind === "decision" ? item.holdsBack : 0;
-
-  items.sort((a, b) => {
-    const byNeed = rank(a.need) - rank(b.need);
-    if (byNeed !== 0) return byNeed;
-    const aDl = a.deadlineMs ?? Number.MAX_SAFE_INTEGER;
-    const bDl = b.deadlineMs ?? Number.MAX_SAFE_INTEGER;
-    if (aDl !== bDl) return aDl - bDl;
-    // What a company's own plan ranks first, also side by side: age says little about importance.
-    const aPri = a.priority ?? Number.MAX_SAFE_INTEGER;
-    const bPri = b.priority ?? Number.MAX_SAFE_INTEGER;
-    if (aPri !== bPri) return aPri - bPri;
-    const byHeld = holdsBack(b) - holdsBack(a);
-    if (byHeld !== 0) return byHeld;
-    // Oldest waiting first, then stable key
-    if (a.readyMs !== b.readyMs) return a.readyMs - b.readyMs;
-    return a.key.localeCompare(b.key);
-  });
+  const last = Number.MAX_SAFE_INTEGER;
+  // A date this week, then an agent that has stopped, then what the company's own plan ranks first.
+  // Age says little about importance, so it only settles what is left.
+  const byImportance = (a: AttentionItem<TSpace>, b: AttentionItem<TSpace>) => {
+    const tier = (item: AttentionItem<TSpace>) =>
+      item.urgent ? 0 : item.kind === "thread" && item.question === null ? 1 : 2;
+    return (
+      tier(a) - tier(b) ||
+      (a.urgent ? a.deadlineMs! - b.deadlineMs! : 0) ||
+      (a.priority ?? last) - (b.priority ?? last) ||
+      (a.deadlineMs ?? last) - (b.deadlineMs ?? last) ||
+      holdsBack(b) - holdsBack(a) ||
+      a.readyMs - b.readyMs ||
+      a.key.localeCompare(b.key)
+    );
+  };
+  items.sort(byImportance);
+  // A short list needs no beginning. In a long one, everything due this week belongs to it.
+  const firstCount =
+    items.length < FIRST_FROM
+      ? 0
+      : Math.max(FIRST_COUNT, items.filter((item) => item.urgent).length);
+  const place = (need: NeedKind) =>
+    firstCount ? NEED_ORDER[need] : items.findIndex((item) => item.need === need);
+  const ordered = [
+    ...items.slice(0, firstCount).map((item) => ({ ...item, first: true })),
+    ...items.slice(firstCount).toSorted((a, b) => place(a.need) - place(b.need)),
+  ];
 
   const countsByGroup = new Map<string, number>();
   for (const item of items) {
     countsByGroup.set(item.groupKey, (countsByGroup.get(item.groupKey) ?? 0) + 1);
   }
 
-  return { items, prepared, parked, broken, countsByGroup };
+  return { items: ordered, prepared, parked, broken, countsByGroup };
 }

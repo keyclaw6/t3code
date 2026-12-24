@@ -3,6 +3,7 @@ import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 import {
   buildPast,
+  bunch,
   choiceLabel,
   choiceKind,
   dayOffset,
@@ -18,9 +19,10 @@ import {
   parseHappened,
   planDate,
   readAnswer,
-  ruleItems,
+  readBatch,
   sharesSubject,
   shorten,
+  type PastEntry,
 } from "./board";
 import { parseDecisionFile } from "./decisions";
 import { buildAttentionQueue, findOpenTurns } from "./scope";
@@ -109,32 +111,8 @@ describe("the board's own reading", () => {
   it("turns an errand's trail into steps", () => {
     expect(
       errandSteps("The name is free: **Facebook → Settings → `klarkladde` → Save**.")?.steps,
-    ).toEqual(["Facebook", "Settings", "Klarkladde", "Save"]);
+    ).toEqual(["Facebook", "Settings", "klarkladde", "Save"]);
     expect(errandSteps("Sign the letter.")).toBeNull();
-  });
-
-  it("keeps his rules and drops working instructions for agents", () => {
-    expect(
-      ruleItems(
-        "every spend beyond the allowance below: a payment, a plan; and changing this file (decision 61). Bring it with the `board-brief` skill.",
-      ),
-    ).toEqual([
-      {
-        title: "Every spend beyond the allowance",
-        detail: "Every spend beyond the allowance: a payment, a plan",
-      },
-      { title: "Changing this file", detail: "" },
-    ]);
-  });
-
-  it("keeps an exception with its rule, and reads plain bullets too", () => {
-    expect(
-      ruleItems("Emails (to customers; never to the press); and payments").map((r) => r.title),
-    ).toEqual(["Emails", "Payments"]);
-    expect(ruleItems("Only these:\n- Guides\n- Fixes").map((r) => r.title)).toEqual([
-      "Guides",
-      "Fixes",
-    ]);
   });
 
   it("reads a numbered or negated choice for what it says", () => {
@@ -164,13 +142,13 @@ describe("the board's own reading", () => {
 
   describe("his answer", () => {
     const original = "Husk at bogføre til tiden.";
+    const wrote = (body: string) => ({ pieces: { main: { body } } });
     const note = { id: "1", groupKey: "k", about: "", quote: "til tiden", text: "For stift." };
     const read = (draft: Partial<typeof EMPTY_ANSWER>) =>
-      readAnswer(
-        { ...EMPTY_ANSWER, ...draft },
-        draft.choice ? choiceKind(draft.choice) : null,
-        original,
-      );
+      readAnswer({ ...EMPTY_ANSWER, ...draft }, draft.choice ? choiceKind(draft.choice) : null, {
+        headers: [],
+        body: original,
+      });
 
     it("is unchanged only as a bare yes", () => {
       expect(read({ choice: "Opslag ja" })).toMatchObject({
@@ -182,7 +160,7 @@ describe("the board's own reading", () => {
     });
 
     it("never approves in the same breath as a no or a wait, whatever he wrote before", () => {
-      const rewrite = { editedText: "Husk at bogføre.", showAgain: true };
+      const rewrite = { ...wrote("Husk at bogføre."), showAgain: true };
       for (const choice of ["Drop", "Vent"]) {
         const answer = read({ ...rewrite, choice, comment: "Ikke relevant." });
         expect(answer.text).toBe(`${choice}\nIkke relevant.`);
@@ -194,18 +172,18 @@ describe("the board's own reading", () => {
     });
 
     it("sends his own wording as the approved text, or asks to see it again", () => {
-      const rewrite = { choice: "Ret tekst", editedText: "Husk at bogføre." };
+      const rewrite = { choice: "Ret tekst", ...wrote("Husk at bogføre.") };
       expect(read(rewrite)).toMatchObject({ outcome: "edited", hasRewrite: true });
       expect(read(rewrite).text).toMatch(/^Approved with my wording\. Use exactly this text:/);
       expect(read({ ...rewrite, showAgain: true }).text).not.toContain("Approved");
-      expect(read({ choice: "Ret tekst", editedText: original })).toMatchObject({
+      expect(read({ choice: "Ret tekst", ...wrote(original) })).toMatchObject({
         hasRewrite: false,
         needsWords: true,
       });
     });
 
     it("keeps the wish to see it again when he describes the change instead of making it", () => {
-      const again = { choice: "Ret tekst", editedText: original, showAgain: true };
+      const again = { choice: "Ret tekst", ...wrote(original), showAgain: true };
       expect(read({ ...again, comment: "Halvt så langt." }).text).toBe(
         "Ret tekst\nHalvt så langt.\nShow me the new version before it goes out.",
       );
@@ -214,16 +192,44 @@ describe("the board's own reading", () => {
     });
 
     it("never approves an emptied text, and says one thing when he wants to see it again", () => {
-      const emptied = read({ choice: "Godkendt", editedText: "  " });
+      const emptied = read({ choice: "Godkendt", ...wrote("  ") });
       expect(emptied.hasRewrite).toBe(false);
       expect(emptied.text).not.toContain("my wording");
       expect(emptied.needsWords).toBe(true);
       // Undone, the text is as it was: a plain yes, whatever he ticked before.
-      const undone = read({ choice: "Godkendt", editedText: original, showAgain: true });
+      const undone = read({ choice: "Godkendt", ...wrote(original), showAgain: true });
       expect([undone.text, undone.again]).toEqual(["Godkendt", false]);
-      const again = read({ choice: "Godkendt", editedText: "Ny tekst", showAgain: true });
+      const again = read({ choice: "Godkendt", ...wrote("Ny tekst"), showAgain: true });
       expect(again.text).not.toContain("Godkendt");
       expect(again.text).toContain("show me the finished version before it goes out");
+    });
+
+    it("takes a rewrite alone as his approval, and names the text a remark is about", () => {
+      expect(read(wrote("Husk at bogføre."))).toMatchObject({
+        hasRewrite: true,
+        outcome: "edited",
+        needsWords: false,
+      });
+      expect(read({ notes: [{ ...note, about: "The Hub" }] }).text).toBe(
+        "On “til tiden” (The Hub): For stift.",
+      );
+    });
+
+    it("sends the whole mail when a field is changed, without the ones he emptied", () => {
+      const mail = {
+        headers: [
+          { key: "To", value: "dennis@clemenslaw.dk" },
+          { key: "Cc", value: "Morten" },
+          { key: "Subject", value: "Brief" },
+        ],
+        body: "Hej Dennis",
+      };
+      const headers = { Cc: "", Subject: "Advokatbrief" };
+      const answer = readAnswer({ ...EMPTY_ANSWER, pieces: { main: { headers } } }, null, mail);
+      expect(answer.text).toContain(
+        "Use exactly this text:\n\nTo: dennis@clemenslaw.dk\nSubject: Advokatbrief\n\nHej Dennis",
+      );
+      expect(answer.text).not.toContain("Morten");
     });
 
     it("sends remarks on quoted words without a yes", () => {
@@ -232,6 +238,85 @@ describe("the board's own reading", () => {
         outcome: undefined,
         onlyRemarks: true,
       });
+    });
+  });
+
+  it("folds a day's series from one team behind its newest, and leaves the rest alone", () => {
+    const line = (note: string, title: string, kind: "result" | "out" = "result") =>
+      ({ key: title, kind, groupKey: "k", note, title }) as unknown as PastEntry<never, never>;
+    const day = [
+      line("Marketing", "Film 3"),
+      line("Website", "New front page"),
+      line("Marketing", "Film 2"),
+      line("Marketing", "A mail", "out"),
+      line("Marketing", "Film 1"),
+    ];
+    expect(bunch(day).map(({ entry, more }) => [entry.title, more.length])).toEqual([
+      ["Film 3", 2],
+      ["New front page", 0],
+      ["A mail", 0],
+    ]);
+  });
+
+  describe("his answer to a whole campaign", () => {
+    const text = (body: string) => ({ headers: [], body });
+    const posts = ["note-1", "note-2", "demo"].map((key) => ({
+      key,
+      original: text(`Opslag ${key}`),
+      choices: [],
+    }));
+
+    it("covers every piece with one yes, and says so line by line", () => {
+      const answer = readBatch(EMPTY_ANSWER, posts, "yes");
+      expect(answer.text).toBe(
+        "Yes to 3.\n- note-1: yes, unchanged\n- note-2: yes, unchanged\n- demo: yes, unchanged",
+      );
+      expect(answer).toMatchObject({ outcome: "unchanged", incomplete: false });
+    });
+
+    it("lets one piece be rewritten and another left out without stopping the rest", () => {
+      const pieces = {
+        "note-2": { body: "Mit opslag" },
+        demo: { out: true, words: "For teknisk" },
+      };
+      const answer = readBatch({ ...EMPTY_ANSWER, pieces }, posts, "yes");
+      expect(answer.counts).toMatchObject({ yes: 1, edited: 1, out: 1, open: 0 });
+      expect(answer.text).toContain("Yes to 1, 1 with my wording, 1 left out.");
+      expect(answer.text).toContain(
+        "- note-2: yes, with my wording. Use exactly this text:\n\nMit opslag",
+      );
+      expect(answer.text).toContain("- demo: left out. “For teknisk”");
+      expect(answer.outcome).toBe("edited");
+      // Without his word on the last one there is no answer to send yet.
+      expect(readBatch({ ...EMPTY_ANSWER, pieces }, posts, null).incomplete).toBe(true);
+    });
+
+    it("never says yes to an emptied text, and a no to all sends no rewrite", () => {
+      const pieces = { "note-1": { body: " " }, "note-2": { body: "Mit opslag" } };
+      const yes = readBatch({ ...EMPTY_ANSWER, pieces }, posts, "yes");
+      expect(yes.states).toEqual(["open", "edited", "yes"]);
+      expect(yes.incomplete).toBe(true);
+      const no = readBatch({ ...EMPTY_ANSWER, pieces, comment: "Vent til januar." }, posts, "no");
+      expect(no.text).not.toContain("Mit opslag");
+      expect(no.text).toMatch(/^No to all 3\.[\s\S]*Vent til januar\.$/);
+      expect(no.outcome).toBe("rejected");
+    });
+
+    it("answers small choices one by one, or in his own words", () => {
+      const buys = ["google", "stol"].map((key) => ({
+        key,
+        original: null,
+        choices: ["Privat", "Firma"],
+      }));
+      const one = readBatch(
+        { ...EMPTY_ANSWER, pieces: { google: { choice: "Privat" } } },
+        buys,
+        null,
+      );
+      expect(one).toMatchObject({ incomplete: true, outcome: undefined });
+      expect(one.text).toContain("- google: Privat\n- stol: not answered yet");
+      const words = readBatch({ ...EMPTY_ANSWER, comment: "Alle er private." }, buys, null);
+      expect(words).toMatchObject({ text: "Alle er private.", incomplete: false });
     });
   });
 
@@ -263,7 +348,7 @@ describe("the board's own reading", () => {
     expect(isRecommended("1: Two-step login", table)).toBe(true);
     expect(isRecommended("2: Our server", table)).toBe(false);
     expect(isRecommended("Yes (recommended)", "")).toBe(true);
-    expect(choiceLabel("1: Ja, send (anbefalet)")).toBe("1: Ja, send");
+    expect(choiceLabel("1: Ja, send (anbefalet)")).toBe("Ja, send");
   });
 });
 

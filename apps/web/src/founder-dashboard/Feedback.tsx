@@ -150,7 +150,9 @@ export function QuoteNotes({
         <li key={note.id} className="space-y-1.5">
           <div className="flex items-start gap-2 border-l-2 border-primary pl-2.5 text-xs">
             <p className="min-w-0 flex-1 text-muted-foreground">
-              {label?.(note) && <span className="font-medium text-foreground">{label(note)} </span>}
+              {(label?.(note) ?? note.about) && (
+                <span className="font-medium text-foreground">{label?.(note) ?? note.about} </span>
+              )}
               {note.quote && <span className="line-clamp-2">“{note.quote}”</span>}
             </p>
             <Button
@@ -212,8 +214,9 @@ export function ActingAs({
 
 export function initialActor(groupKey: string, members: readonly string[]): string {
   if (members.length === 1) return members[0]!;
+  // The board runs on one person's own machine, so the first name is his until he says otherwise.
   const saved = readSavedActor(groupKey);
-  return members.includes(saved) ? saved : "";
+  return members.includes(saved) ? saved : (members[0] ?? "");
 }
 
 interface FeedbackApi {
@@ -419,7 +422,12 @@ export function FeedbackProvider({
                   notes={notes}
                   space={activeCompany.primarySpace}
                   label={(note) =>
-                    [!focusedCompany && byKey.get(note.groupKey)?.companyName, note.about]
+                    [
+                      ...new Set([
+                        focusedCompany ? "" : byKey.get(note.groupKey)?.companyName,
+                        note.about,
+                      ]),
+                    ]
                       .filter(Boolean)
                       .join(" · ")
                   }

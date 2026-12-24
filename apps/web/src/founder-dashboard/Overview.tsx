@@ -1,11 +1,10 @@
-import type { ScheduledTask } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
 import { ArrowRightIcon, CheckIcon, ChevronDownIcon, ExternalLinkIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import {
-  capitalize,
+  bunch,
   dayOffset,
   findVisual,
   numbersBesidesGoals,
@@ -20,25 +19,10 @@ import {
 import type { Workspace } from "./Dashboard";
 import { parseThreeHorizonPlan } from "./decisions";
 import { CommentButton } from "./Feedback";
-import {
-  groupByNeed,
-  ItemMark,
-  itemTitle,
-  useNeedKinds,
-  useReasonLabel,
-  waitingSince,
-} from "./needs";
+import { groupByNeed, ItemFacts, ItemMark, itemTitle, splitFirst, useNeedKinds } from "./needs";
 import { parseAuthority } from "./records";
 import { selectActiveJobs, type AttentionItem, type CompanyPlanSummary } from "./scope";
-import {
-  clockTime,
-  FounderMarkdown,
-  muted,
-  OpenThread,
-  useDayLabel,
-  useDuration,
-  type Thread,
-} from "./shared";
+import { clockTime, FounderMarkdown, muted, useDayLabel, useDuration, type Thread } from "./shared";
 
 type Plan = CompanyPlanSummary<Workspace>;
 type Item = AttentionItem<Workspace>;
@@ -97,86 +81,113 @@ export function Section({
     >
       <div className="flex min-h-7 items-center justify-between gap-2">
         <h2 className="text-base font-semibold">{title}</h2>
-        <div className="flex items-center gap-1 text-xs text-muted-foreground">
-          {aside}
-          {about && groupKey && <CommentButton about={about} groupKey={groupKey} />}
-        </div>
+        <div className="flex items-center gap-1 text-xs text-muted-foreground">{aside}</div>
       </div>
       {children}
     </section>
   );
 }
 
-/** What waits for him, one column per kind of attention, each row opening that item. */
-function NeedColumns({
+/** What to begin with, as cards. A short list is shown whole, a long one names the rest by kind. */
+function StartHere({
   items,
+  elsewhere,
   showCompany,
   now,
   onOpen,
 }: {
   items: readonly Item[];
+  elsewhere: ReturnType<typeof asksElsewhere>;
   showCompany: boolean;
   now: number;
   onOpen: (key: string) => void;
 }) {
+  const gt = useGT();
   const kinds = useNeedKinds();
-  const duration = useDuration();
-  const reasonLabel = useReasonLabel();
+  const { first, rest } = splitFirst(items);
+  const cards = first.length ? first : rest;
+  const groups = first.length ? groupByNeed(rest) : [];
   return (
-    <div className="grid gap-px overflow-hidden rounded-xl border border-border bg-border @4xl:auto-cols-fr @4xl:grid-flow-col">
-      {groupByNeed(items).map((group) => {
-        const { label, hint, Icon, tint } = kinds[group.need];
-        return (
-          <section key={group.need} aria-label={label} className="min-w-0 bg-card">
-            <div className="flex items-start gap-2.5 px-4 pt-3.5 pb-2">
-              <Icon className={`mt-0.5 size-4 shrink-0 ${tint}`} aria-hidden />
-              <div className="min-w-0">
-                <h3 className="font-semibold">
-                  {label} <span className="tabular-nums">{group.items.length}</span>
-                </h3>
-                <p className={muted}>{hint}</p>
-              </div>
-            </div>
-            <ul className="pb-2">
-              {group.items.slice(0, 4).map((item) => {
-                const since = waitingSince(item);
-                const due = reasonLabel(item.reason);
-                return (
-                  <li key={item.key}>
-                    <button
-                      type="button"
-                      onClick={() => onOpen(item.key)}
-                      className="flex w-full items-start gap-2.5 px-4 py-2 text-left hover:bg-accent focus-visible:bg-accent focus-visible:outline-none"
-                    >
-                      <ItemMark item={item} />
-                      <span className="min-w-0 flex-1">
-                        <span className="line-clamp-2 leading-snug">{itemTitle(item)}</span>
-                        <span className="mt-0.5 block text-xs text-muted-foreground">
-                          {due && <span className="font-medium text-warning">{due} · </span>}
-                          {showCompany && `${item.companyName}${since ? " · " : ""}`}
-                          {since !== null && duration(now - since)}
-                        </span>
-                      </span>
-                    </button>
-                  </li>
-                );
-              })}
-              {group.items.length > 4 && (
-                <li className="px-4 py-1.5">
-                  <button
-                    type="button"
-                    className="text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
-                    onClick={() => onOpen(group.items[4]!.key)}
-                  >
-                    + {group.items.length - 4} <T>more</T>
-                  </button>
-                </li>
-              )}
-            </ul>
-          </section>
-        );
-      })}
-    </div>
+    <section className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
+        <div className="min-w-0">
+          <h1 className="text-2xl font-semibold tracking-tight text-balance">
+            {items.length === 0
+              ? elsewhere.length > 0
+                ? gt`Nothing waits for you here`
+                : gt`Nothing needs you`
+              : first.length
+                ? gt`Start with these ${{ n: first.length }}`
+                : items.length === 1
+                  ? gt`1 thing needs you`
+                  : gt`${{ n: items.length }} things need you`}
+          </h1>
+          {elsewhere.length > 0 && (
+            <p className="mt-0.5 flex flex-wrap gap-x-4 text-muted-foreground">
+              {elsewhere.map((entry) => (
+                <ElsewhereLink key={entry.plan.groupKey} {...entry} />
+              ))}
+            </p>
+          )}
+        </div>
+        {cards[0] && (
+          <Button size="lg" onClick={() => onOpen(cards[0]!.key)}>
+            <T>Begin</T>
+            <ArrowRightIcon />
+          </Button>
+        )}
+      </div>
+      {cards.length > 0 && (
+        <ul className="grid gap-3 @2xl:grid-cols-2 @4xl:grid-cols-3">
+          {cards.map((item) => {
+            const { label, Icon, tint } = kinds[item.need];
+            return (
+              <li key={item.key} data-company={item.groupKey} data-about={itemTitle(item)}>
+                <button
+                  type="button"
+                  onClick={() => onOpen(item.key)}
+                  className={`flex h-full w-full flex-col gap-2 rounded-xl border bg-card px-4 py-3.5 text-left hover:border-foreground/40 ${
+                    item.urgent ? "border-warning/60" : "border-border"
+                  }`}
+                >
+                  <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                    <Icon className={`size-3.5 ${tint}`} aria-hidden />
+                    {label}
+                  </span>
+                  <span className="flex min-w-0 flex-1 items-start gap-2.5">
+                    <ItemMark item={item} />
+                    <span className="line-clamp-3 min-w-0 flex-1 text-base leading-snug font-semibold">
+                      {itemTitle(item)}
+                    </span>
+                  </span>
+                  <ItemFacts item={item} showCompany={showCompany} now={now} />
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {groups.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="mr-1 text-muted-foreground">{gt`Then ${{ n: rest.length }} more:`}</span>
+          {groups.map((group) => {
+            const { label, Icon, tint } = kinds[group.need];
+            return (
+              <Button
+                key={group.need}
+                size="sm"
+                variant="outline"
+                onClick={() => onOpen(group.items[0]!.key)}
+              >
+                <Icon className={tint} />
+                {label}
+                <span className="tabular-nums text-muted-foreground">{group.items.length}</span>
+              </Button>
+            );
+          })}
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -203,60 +214,25 @@ export function ElsewhereLink({ plan, url }: ReturnType<typeof asksElsewhere>[nu
   );
 }
 
-/** The one line he reads first, with the one thing to do next. */
-function Headline({
-  items,
-  elsewhere,
-  now,
-  onStart,
-}: {
-  items: readonly Item[];
-  elsewhere: ReturnType<typeof asksElsewhere>;
-  now: number;
-  onStart: () => void;
-}) {
-  const gt = useGT();
-  const duration = useDuration();
-  const oldest = Math.min(...items.map((item) => waitingSince(item) ?? Infinity));
-  const first = items[0];
-  const held = first?.kind === "decision" ? first.holdsBack : 0;
+function Numbers({ facts, compact = false }: { facts: PlanFacts; compact?: boolean }) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
-      <div className="min-w-0">
-        <h1 className="text-2xl font-semibold tracking-tight text-balance">
-          {items.length === 0
-            ? elsewhere.length > 0
-              ? gt`Nothing waits for you here`
-              : gt`Nothing needs you`
-            : items.length === 1
-              ? gt`1 thing needs you`
-              : gt`${{ n: items.length }} things need you`}
-        </h1>
-        <p className="mt-0.5 flex flex-wrap gap-x-4 text-muted-foreground">
-          {Number.isFinite(oldest) && (
-            <span>{gt`The oldest has waited ${{ time: duration(now - oldest) }}`}</span>
-          )}
-          {elsewhere.map((entry) => (
-            <ElsewhereLink key={entry.plan.groupKey} {...entry} />
-          ))}
-        </p>
-      </div>
-      {first && (
-        <div className="flex items-center gap-4">
-          {held > 0 && (
-            <span className="text-muted-foreground">
-              {held === 1
-                ? gt`The first holds back 1 more`
-                : gt`The first holds back ${{ n: held }} more`}
-            </span>
-          )}
-          <Button size="lg" onClick={onStart}>
-            <T>Start with the first</T>
-            <ArrowRightIcon />
-          </Button>
+    <dl
+      className={
+        compact
+          ? "grid grid-cols-3 gap-x-4"
+          : "grid grid-cols-2 gap-x-10 gap-y-4 @3xl:auto-cols-fr @3xl:grid-flow-col"
+      }
+    >
+      {facts.numbers.slice(0, compact ? 3 : undefined).map((row) => (
+        <div key={row.label} className="min-w-0">
+          <dt className={muted}>{row.label}</dt>
+          <dd className={`font-semibold tabular-nums ${compact ? "text-lg" : "text-2xl"}`}>
+            {row.value}
+          </dd>
+          {row.note && <dd className={`${muted} ${compact ? "line-clamp-2" : ""}`}>{row.note}</dd>}
         </div>
-      )}
-    </div>
+      ))}
+    </dl>
   );
 }
 
@@ -331,7 +307,13 @@ function BlockerRow({
       >
         <span className="w-14 shrink-0 pt-px">
           <Badge variant={blocker.owner === "you" ? "warning" : "secondary"}>
-            {blocker.owner === "you" ? <T>You</T> : <T>Agents</T>}
+            {blocker.owner === "you" ? (
+              <T>You</T>
+            ) : blocker.owner === "others" ? (
+              <T>Others</T>
+            ) : (
+              <T>Agents</T>
+            )}
           </Badge>
         </span>
         <span className="min-w-0 flex-1 leading-snug">{blocker.title}</span>
@@ -374,21 +356,7 @@ function BlockerRow({
   );
 }
 
-function upcoming(facts: PlanFacts, plan: Plan, tasks: readonly ScheduledTask[], now: number) {
-  if (facts.steps.length) return facts.steps;
-  const roots = new Set(plan.members.map((member) => member.project.id as string));
-  return tasks
-    .flatMap((task) => {
-      const at = Date.parse(task.nextRunAt ?? "");
-      return task.enabled && roots.has(task.projectId) && Number.isFinite(at) && at > now
-        ? [{ status: "next" as const, date: "", event: capitalize(task.title), at }]
-        : [];
-    })
-    .toSorted((a, b) => a.at - b.at)
-    .slice(0, 5);
-}
-
-function Steps({ steps, now }: { steps: ReturnType<typeof upcoming>; now: number }) {
+function Steps({ steps, now }: { steps: PlanFacts["steps"]; now: number }) {
   const gt = useGT();
   const dayLabel = useDayLabel(now);
   return (
@@ -438,8 +406,6 @@ function Steps({ steps, now }: { steps: ReturnType<typeof upcoming>; now: number
 function CompanyOverview({
   plan,
   facts,
-  spaces,
-  tasks,
   past,
   now,
   lastVisit,
@@ -449,8 +415,6 @@ function CompanyOverview({
 }: {
   plan: Plan;
   facts: PlanFacts;
-  spaces: readonly Workspace[];
-  tasks: readonly ScheduledTask[];
   past: readonly PastDay<Workspace, Thread>[];
   now: number;
   lastVisit: number;
@@ -459,16 +423,10 @@ function CompanyOverview({
   onPast: () => void;
 }) {
   const gt = useGT();
-  const duration = useDuration();
   const dayLabel = useDayLabel(now);
   const { groupKey } = plan;
-  const jobs = selectActiveJobs(spaces);
   const obstacles = facts.horizon.bottlenecks?.trim();
-  const steps = upcoming(facts, plan, tasks, now);
-  const recent = past
-    .flatMap((day) => day.entries)
-    .filter(isAchievement)
-    .slice(0, 5);
+  const recent = past.flatMap((day) => bunch(day.entries.filter(isAchievement))).slice(0, 4);
   const isNew = (entry: Entry) => lastVisit > 0 && entry.at > lastVisit;
 
   return (
@@ -484,93 +442,46 @@ function CompanyOverview({
             )
           }
         >
-          <dl className="grid grid-cols-2 gap-x-10 gap-y-4 @3xl:auto-cols-fr @3xl:grid-flow-col">
-            {facts.numbers.map((row) => (
-              <div key={row.label}>
-                <dt className={muted}>{row.label}</dt>
-                <dd className="text-2xl font-semibold tabular-nums">{row.value}</dd>
-                {row.note && <dd className={muted}>{row.note}</dd>}
-              </div>
-            ))}
-          </dl>
+          <Numbers facts={facts} />
         </Section>
       )}
 
-      {(facts.goals || obstacles) && (
-        <div className="grid gap-x-10 gap-y-9 @3xl:grid-cols-2">
-          {facts.goals && (
-            <Section
-              title={gt`Goals for the next two months`}
-              about={gt`Two-month goals`}
-              groupKey={groupKey}
-            >
-              <Goals facts={facts} />
-            </Section>
-          )}
-          {obstacles && (
-            <Section
-              title={gt`What is in the way`}
-              about={gt`What is in the way`}
-              groupKey={groupKey}
-            >
-              <ul>
-                {facts.blockers?.map((blocker) => (
-                  <BlockerRow
-                    key={blocker.title}
-                    blocker={blocker}
-                    groupKey={groupKey}
-                    items={items}
-                    onOpenItem={onOpenItem}
-                  />
-                ))}
-              </ul>
-              {!facts.blockers && (
-                <FounderMarkdown text={obstacles} project={plan.primarySpace?.project} />
-              )}
-            </Section>
-          )}
-        </div>
-      )}
-
+      {/* In pairs, so a company without goals or dates leaves no hole. */}
       <div className="grid gap-x-10 gap-y-9 @3xl:grid-cols-2">
-        <Section
-          title={gt`Just finished`}
-          aside={
-            <Button size="xs" variant="ghost-muted" onClick={onPast}>
-              <T>See everything</T>
-              <ArrowRightIcon />
-            </Button>
-          }
-        >
-          {recent.length === 0 ? (
-            <p className="text-muted-foreground">
-              <T>No results written down yet. See everything for the agents' runs.</T>
-            </p>
-          ) : (
-            <ul className="space-y-2.5">
-              {recent.map((entry) => (
-                <li key={entry.key} className="flex items-baseline justify-between gap-4">
-                  <span className="line-clamp-2 min-w-0 leading-snug">
-                    {entry.kind === "out" && entry.row?.operation
-                      ? gt`Email sent: ${{ subject: entry.title }}`
-                      : entry.title}
-                    {isNew(entry) && (
-                      <Badge variant="info" size="sm" className="ml-2">
-                        <T>New</T>
-                      </Badge>
-                    )}
-                  </span>
-                  <span className="shrink-0 text-xs text-muted-foreground">
-                    {dayOffset(entry.at, now) === 0 ? clockTime(entry.at) : dayLabel(entry.at)}
-                  </span>
-                </li>
+        {facts.goals && (
+          <Section
+            title={gt`Goals for the next two months`}
+            about={gt`Two-month goals`}
+            groupKey={groupKey}
+          >
+            <Goals facts={facts} />
+          </Section>
+        )}
+        {obstacles && (
+          <Section
+            title={gt`What is in the way`}
+            about={gt`What is in the way`}
+            groupKey={groupKey}
+          >
+            <ul>
+              {facts.blockers?.map((blocker) => (
+                <BlockerRow
+                  key={blocker.title}
+                  blocker={blocker}
+                  groupKey={groupKey}
+                  items={items}
+                  onOpenItem={onOpenItem}
+                />
               ))}
             </ul>
-          )}
-        </Section>
-        {steps.length > 0 && (
+            {!facts.blockers && (
+              <FounderMarkdown text={obstacles} project={plan.primarySpace?.project} />
+            )}
+          </Section>
+        )}
+        {facts.steps.length > 0 && (
           <Section
-            title={facts.steps.length ? gt`Next two weeks` : gt`Coming up`}
+            title={gt`Next two weeks`}
             about={gt`Two-week plan`}
             groupKey={groupKey}
             aside={
@@ -587,47 +498,59 @@ function CompanyOverview({
               )
             }
           >
-            <Steps steps={steps} now={now} />
+            <Steps steps={facts.steps} now={now} />
           </Section>
         )}
-      </div>
-
-      <Section title={gt`Working now`}>
-        {jobs.length === 0 ? (
-          <p className="text-muted-foreground">
-            <T>No agents are working right now.</T>
-          </p>
-        ) : (
-          <ul className="flex flex-wrap gap-x-10 gap-y-2.5">
-            {jobs.map((job) => (
-              <li
-                key={`${job.thread.environmentId}:${job.thread.id}`}
-                className="flex min-w-0 items-baseline gap-2.5"
-              >
-                <span
-                  className="size-1.5 shrink-0 -translate-y-0.5 rounded-full bg-success"
-                  aria-hidden
-                />
-                <OpenThread thread={job.thread} title={job.thread.title} inline />
-                {job.startedAt && (
-                  <span className="shrink-0 text-xs text-muted-foreground">
-                    {duration(now - Date.parse(job.startedAt))}
+        <Section
+          title={gt`Just finished`}
+          aside={
+            <Button size="xs" variant="ghost-muted" onClick={onPast}>
+              <T>See everything</T>
+              <ArrowRightIcon />
+            </Button>
+          }
+        >
+          {recent.length === 0 ? (
+            <p className="text-muted-foreground">
+              <T>No results written down yet. See everything for the agents' runs.</T>
+            </p>
+          ) : (
+            <ul className="space-y-2.5">
+              {recent.map(({ entry, more }) => (
+                <li key={entry.key} className="flex items-baseline justify-between gap-4">
+                  <span className="line-clamp-2 min-w-0 leading-snug">
+                    {entry.kind === "out" && entry.row?.operation
+                      ? gt`Email sent: ${{ subject: entry.title }}`
+                      : entry.title}
+                    {isNew(entry) && (
+                      <Badge variant="info" size="sm" className="ml-2">
+                        <T>New</T>
+                      </Badge>
+                    )}
+                    {more.length > 0 && (
+                      <span className="text-muted-foreground">
+                        {" "}
+                        {gt`+ ${{ n: more.length }} more from ${{ team: entry.note ?? "" }}`}
+                      </span>
+                    )}
                   </span>
-                )}
-              </li>
-            ))}
-          </ul>
-        )}
-      </Section>
+                  <span className="shrink-0 text-xs text-muted-foreground">
+                    {dayOffset(entry.at, now) === 0 ? clockTime(entry.at) : dayLabel(entry.at)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Section>
+      </div>
     </>
   );
 }
 
 /** One company among several: how far it is, what is stuck, what it last achieved. */
-function CompanyRow({
+function CompanyCard({
   plan,
   facts,
-  items,
   spaces,
   past,
   now,
@@ -635,100 +558,76 @@ function CompanyRow({
 }: {
   plan: Plan;
   facts: PlanFacts;
-  items: readonly Item[];
   spaces: readonly Workspace[];
   past: readonly PastDay<Workspace, Thread>[];
   now: number;
   onOpen: () => void;
 }) {
   const gt = useGT();
-  const kinds = useNeedKinds();
   const duration = useDuration();
   const jobs = selectActiveJobs(spaces).length;
   const last = past
     .flatMap((day) => day.entries)
     .find((entry) => entry.groupKey === plan.groupKey && isAchievement(entry));
   const blocker = facts.blockers?.find((b) => b.owner === "you") ?? facts.blockers?.[0];
-  const [elsewhere] = asksElsewhere([plan]);
   return (
     <article
-      className="border-t border-border py-5 first:border-t-0 first:pt-0"
+      className="flex min-w-0 flex-col gap-4 rounded-xl border border-border p-4"
       data-company={plan.groupKey}
       data-about={plan.companyName}
     >
-      <div className="flex items-start justify-between gap-4">
-        <div className="min-w-0">
-          <h3 className="text-lg font-semibold tracking-tight">{plan.companyName}</h3>
-          <p className="mt-0.5 max-w-3xl text-muted-foreground">
+      <div className="flex items-center justify-between gap-4">
+        <div className="flex min-w-0 items-baseline gap-2.5">
+          <h2 className="text-lg font-semibold tracking-tight">{plan.companyName}</h2>
+          <span className={muted}>
             {jobs === 0
-              ? gt`No agents are working right now`
+              ? gt`no agents working`
               : jobs === 1
-                ? gt`1 job is running`
-                : gt`${{ n: jobs }} jobs are running`}
+                ? gt`1 job running`
+                : gt`${{ n: jobs }} jobs running`}
+          </span>
+        </div>
+        <Button size="sm" variant="outline" onClick={onOpen}>
+          <T>Open</T>
+          <ArrowRightIcon />
+        </Button>
+      </div>
+      {facts.numbers.length > 0 && <Numbers facts={facts} compact />}
+      {facts.goals ? (
+        <Goals facts={facts} compact />
+      ) : (
+        facts.numbers.length === 0 && (
+          <p className="leading-snug text-muted-foreground">
+            {facts.planUrl
+              ? gt`Its plan is kept in ClickUp`
+              : facts.direction || gt`No plan written yet`}
           </p>
-        </div>
-        <div className="flex shrink-0 items-center gap-1">
-          <CommentButton about={plan.companyName} groupKey={plan.groupKey} />
-          <Button size="sm" variant="outline" onClick={onOpen}>
-            <T>Open</T>
-            <ArrowRightIcon />
-          </Button>
-        </div>
-      </div>
-      <div className="mt-4 grid gap-x-8 gap-y-5 @3xl:grid-cols-3">
-        <div className="space-y-1.5">
-          <h4 className={muted}>
-            <T>Needs you</T>
-          </h4>
-          <div className="flex flex-wrap gap-x-4 gap-y-1">
-            {groupByNeed(items).map((group) => {
-              const { label, Icon, tint } = kinds[group.need];
-              return (
-                <span key={group.need} className="inline-flex items-center gap-1.5">
-                  <Icon className={`size-4 ${tint}`} aria-hidden />
-                  {label} {group.items.length}
-                </span>
-              );
-            })}
-            {elsewhere ? (
-              <a
-                href={elsewhere.url}
-                target="_blank"
-                rel="noreferrer noopener"
-                className="inline-flex items-center gap-1 underline decoration-border underline-offset-2 hover:decoration-foreground"
-              >
-                <T>Look in ClickUp</T>
-                <ExternalLinkIcon className="size-3.5" />
-              </a>
-            ) : (
-              items.length === 0 && <T>Nothing</T>
-            )}
+        )
+      )}
+      <dl className="mt-auto space-y-1.5 border-t border-border pt-3 text-xs">
+        {blocker && (
+          <div className="flex gap-3">
+            <dt className="w-16 shrink-0 text-muted-foreground">
+              <T>In the way</T>
+            </dt>
+            <dd className="line-clamp-2 min-w-0">{blocker.title}</dd>
           </div>
-          {blocker && (
-            <p className="leading-snug text-muted-foreground">
-              {gt`In the way: ${{ what: blocker.title }}`}
-            </p>
-          )}
+        )}
+        <div className="flex gap-3">
+          <dt className="w-16 shrink-0 text-muted-foreground">
+            <T>Latest</T>
+          </dt>
+          <dd className="line-clamp-2 min-w-0">
+            {last ? last.title : gt`No results written down yet`}
+            {last && (
+              <span className="text-muted-foreground">
+                {" "}
+                · {gt`${{ time: duration(now - last.at) }} ago`}
+              </span>
+            )}
+          </dd>
         </div>
-        <div className="space-y-1.5">
-          <h4 className={muted}>
-            {facts.goals ? gt`Goals` : facts.planUrl ? gt`Plan` : gt`What it is for`}
-          </h4>
-          {facts.goals ? (
-            <Goals facts={facts} compact />
-          ) : (
-            <p className="leading-snug">
-              {facts.planUrl ? gt`Kept in ClickUp` : facts.direction || gt`Not written yet`}
-            </p>
-          )}
-        </div>
-        <div className="space-y-1.5">
-          <h4 className={muted}>
-            {last ? gt`Latest, ${{ time: duration(now - last.at) }} ago` : gt`Latest`}
-          </h4>
-          <p className="leading-snug">{last ? last.title : gt`No results written down yet`}</p>
-        </div>
-      </div>
+      </dl>
     </article>
   );
 }
@@ -738,7 +637,6 @@ export function Overview({
   spaces,
   items,
   past,
-  tasks,
   focused,
   now,
   lastVisit,
@@ -750,7 +648,6 @@ export function Overview({
   spaces: readonly Workspace[];
   items: readonly Item[];
   past: readonly PastDay<Workspace, Thread>[];
-  tasks: readonly ScheduledTask[];
   focused: boolean;
   now: number;
   lastVisit: number;
@@ -758,28 +655,21 @@ export function Overview({
   onOpenCompany: (groupKey: string) => void;
   onPast: () => void;
 }) {
-  const gt = useGT();
   const plan = focused ? plans[0] : undefined;
   return (
     <div className="space-y-9">
-      <div className="space-y-5">
-        <Headline
-          items={items}
-          elsewhere={asksElsewhere(plans)}
-          now={now}
-          onStart={() => items[0] && onOpenItem(items[0].key)}
-        />
-        {items.length > 0 && (
-          <NeedColumns items={items} showCompany={!focused} now={now} onOpen={onOpenItem} />
-        )}
-      </div>
+      <StartHere
+        items={items}
+        elsewhere={asksElsewhere(plans)}
+        showCompany={!focused}
+        now={now}
+        onOpen={onOpenItem}
+      />
 
       {plan ? (
         <CompanyOverview
           plan={plan}
           facts={readPlan(plan, now)}
-          spaces={spaces}
-          tasks={tasks}
           past={past}
           now={now}
           lastVisit={lastVisit}
@@ -788,20 +678,19 @@ export function Overview({
           onPast={onPast}
         />
       ) : (
-        <Section title={gt`Your companies`}>
+        <div className="grid gap-4 @3xl:grid-cols-2">
           {plans.map((company) => (
-            <CompanyRow
+            <CompanyCard
               key={company.groupKey}
               plan={company}
               facts={readPlan(company, now)}
-              items={items.filter((item) => item.groupKey === company.groupKey)}
               spaces={spaces.filter((space) => space.groupKey === company.groupKey)}
               past={past}
               now={now}
               onOpen={() => onOpenCompany(company.groupKey)}
             />
           ))}
-        </Section>
+        </div>
       )}
     </div>
   );

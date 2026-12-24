@@ -9,9 +9,11 @@ import {
   MessageCircleQuestionIcon,
   SplitIcon,
 } from "lucide-react";
+import type { ReactNode } from "react";
 import type { Workspace } from "./Dashboard";
 import { plainDisplayText } from "./decisions";
 import type { AttentionItem, AttentionReason, NeedKind } from "./scope";
+import { useDuration } from "./shared";
 
 type Item = AttentionItem<Workspace>;
 
@@ -57,6 +59,52 @@ export function waitingSince(item: Item): number | null {
   return item.readyMs === Number.MAX_SAFE_INTEGER ? null : item.readyMs;
 }
 
+/** The few to begin with, and the rest by kind. */
+export function splitFirst(items: readonly Item[]) {
+  return { first: items.filter((item) => item.first), rest: items.filter((item) => !item.first) };
+}
+
+/** The second line of an item: its date when it has one, else how long it has waited. */
+export function ItemFacts({
+  item,
+  showCompany,
+  now,
+  children,
+}: {
+  item: Item;
+  showCompany: boolean;
+  now: number;
+  children?: ReactNode;
+}) {
+  const gt = useGT();
+  const duration = useDuration();
+  const due = useReasonLabel()(item.reason);
+  const since = waitingSince(item);
+  const parts = item.kind === "decision" ? item.entry.decision.asks.length : 1;
+  return (
+    <span className="mt-0.5 block text-xs text-muted-foreground">
+      {due && (
+        <span className={`font-medium ${item.urgent ? "text-warning" : "text-foreground"}`}>
+          {due}
+        </span>
+      )}
+      {[
+        showCompany && item.companyName,
+        parts > 1 && gt`${{ n: parts }} pieces`,
+        !due && since !== null && duration(now - since),
+      ]
+        .filter(Boolean)
+        .map((part, index) => (
+          <span key={String(part)}>
+            {(index > 0 || due) && " · "}
+            {part}
+          </span>
+        ))}
+      {children}
+    </span>
+  );
+}
+
 export function groupByNeed(items: readonly Item[]) {
   const groups: { readonly need: NeedKind; readonly items: Item[] }[] = [];
   for (const item of items) {
@@ -92,12 +140,20 @@ const BRANDS = {
   linkedin: { letter: "in", color: "#0a66c2" },
 } as const;
 
-export function PlatformMark({ platform }: { platform: keyof typeof BRANDS }) {
+export function PlatformMark({
+  platform,
+  small = false,
+}: {
+  platform: keyof typeof BRANDS;
+  small?: boolean;
+}) {
   const brand = BRANDS[platform];
   return (
     <span
       aria-hidden
-      className="flex size-6 shrink-0 items-center justify-center rounded-md text-xs font-bold text-white"
+      className={`flex shrink-0 items-center justify-center font-bold text-white ${
+        small ? "size-4 rounded-sm text-3xs" : "size-6 rounded-md text-xs"
+      }`}
       style={{ backgroundColor: brand.color }}
     >
       {brand.letter}

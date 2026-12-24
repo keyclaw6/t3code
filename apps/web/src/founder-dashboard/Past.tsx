@@ -9,10 +9,10 @@ import {
   UserCheckIcon,
   BotIcon,
 } from "lucide-react";
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
-import type { OperationKind, PastDay, PastEntry, Quiet } from "./board";
+import { bunch, type OperationKind, type PastDay, type PastEntry, type Quiet } from "./board";
 import type { Workspace } from "./Dashboard";
 import { DecisionArtifactPreview } from "./DecisionArtifact";
 import {
@@ -36,7 +36,7 @@ import {
 } from "./shared";
 
 type Entry = PastEntry<Workspace, Thread>;
-type Filter = "all" | "you" | "result" | "out" | "finished";
+type Filter = "all" | "you" | "result" | "out";
 
 const DAYS_PER_PAGE = 7;
 /** Yes, unchanged, this many times in a row: worth asking whether agents can do it alone. */
@@ -223,6 +223,25 @@ function EntryRow({ entry, showCompany }: { entry: Entry; showCompany: boolean }
   );
 }
 
+/** The rest of a day's series from one team, behind its newest. */
+function MoreRows({ entries, showCompany }: { entries: readonly Entry[]; showCompany: boolean }) {
+  const gt = useGT();
+  const [open, setOpen] = useState(false);
+  return open ? (
+    entries.map((entry) => <EntryRow key={entry.key} entry={entry} showCompany={showCompany} />)
+  ) : (
+    <li className="pb-2 pl-7">
+      <button
+        type="button"
+        className="text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
+        onClick={() => setOpen(true)}
+      >
+        {gt`${{ n: entries.length }} more from ${{ team: entries[0]?.note ?? "" }} that day`}
+      </button>
+    </li>
+  );
+}
+
 function useQuietLine() {
   const gt = useGT();
   return (quiet: Quiet) => {
@@ -298,7 +317,6 @@ export function Past({
     ["you", gt`From you`],
     ["result", gt`Results`],
     ["out", gt`Went out`],
-    ["finished", gt`Agent runs`],
   ];
   const logs = plans.filter((plan) => plan.decisionLog.length > 0);
 
@@ -365,8 +383,15 @@ export function Past({
               <h2 className="py-2 font-semibold leading-snug">{dayLabel(day.day)}</h2>
               <div className="min-w-0">
                 <ul>
-                  {day.entries.map((entry) => (
-                    <EntryRow key={entry.key} entry={entry} showCompany={showCompany} />
+                  {/* A search shows every match. Otherwise a long series is one line that opens. */}
+                  {(query
+                    ? day.entries.map((entry) => ({ entry, more: [] }))
+                    : bunch(day.entries)
+                  ).map(({ entry, more }) => (
+                    <Fragment key={entry.key}>
+                      <EntryRow entry={entry} showCompany={showCompany} />
+                      {more.length > 0 && <MoreRows entries={more} showCompany={showCompany} />}
+                    </Fragment>
                   ))}
                 </ul>
                 {quiet && (

@@ -39,6 +39,7 @@ import {
 import { decisionPage, planOperationReads, type Project } from "./scope";
 
 const HAPPENED = "board/happened.md";
+const RULES = "board/rules.md";
 const OUTBOUND = "board/outbound.jsonl";
 const OPERATIONS = "state/operations";
 const AUTHORITY = "AUTHORITY.md";
@@ -66,6 +67,7 @@ export interface Files {
   readonly leadAgents: string | null | undefined;
   readonly vision: string | null | undefined;
   readonly goToMarket: string | null | undefined;
+  readonly rules: string | null | undefined;
   readonly nonGoals: readonly NonGoalEntry[] | null | undefined;
   readonly missions: readonly MissionEntry[];
   readonly departments: readonly DepartmentSummary[];
@@ -90,6 +92,7 @@ interface BaseSnapshot {
   readonly leadAgents: string | null | undefined;
   readonly vision: string | null | undefined;
   readonly goToMarket: string | null | undefined;
+  readonly rules: string | null | undefined;
   readonly nonGoals: readonly NonGoalEntry[] | null | undefined;
   readonly missions: readonly MissionEntry[];
   readonly departments: readonly DepartmentSummary[];
@@ -191,6 +194,7 @@ async function loadBase(project: Project, signal: AbortSignal): Promise<BaseSnap
     leadAgents,
     vision,
     goToMarket,
+    rules,
     nonGoals,
     happened,
     outbound,
@@ -202,6 +206,7 @@ async function loadBase(project: Project, signal: AbortSignal): Promise<BaseSnap
     file(LEAD_AGENTS, (s) => s),
     file(VISION, (s) => s),
     file(GO_TO_MARKET, (s) => s),
+    file(RULES, (s) => s),
     file(NON_GOALS, parseNonGoals),
     file(HAPPENED, parseHappened),
     file(OUTBOUND, parseOutbound),
@@ -331,6 +336,7 @@ async function loadBase(project: Project, signal: AbortSignal): Promise<BaseSnap
     leadAgents,
     vision,
     goToMarket,
+    rules,
     nonGoals,
     missions,
     departments,
@@ -404,6 +410,7 @@ function assembleFiles(
     leadAgents: base.leadAgents,
     vision: base.vision,
     goToMarket: base.goToMarket,
+    rules: base.rules,
     nonGoals: base.nonGoals,
     missions: base.missions,
     departments: base.departments,

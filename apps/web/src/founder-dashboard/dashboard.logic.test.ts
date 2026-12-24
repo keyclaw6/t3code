@@ -1269,7 +1269,7 @@ describe("v2 decisions, live timers, blob receipts & provenance merge", () => {
     });
   });
 
-  it("groups the queue by the attention an item takes, due items first, broken files apart", () => {
+  it("groups the queue by the attention an item takes, what matters most first, broken files apart", () => {
     const now = Date.parse("2026-12-22T12:00:00Z");
     const mkEntry = (
       id: string,
@@ -1346,8 +1346,38 @@ describe("v2 decisions, live timers, blob receipts & provenance merge", () => {
       "decide:d-due",
       "decide:d-block-p1",
       "decide:d-block-p2",
-      "approve:d-bare-urgent",
       "do:d-errand",
+      "approve:d-bare-urgent",
+    ]);
+
+    // In a long list the few that matter most come first, whatever kind of attention they take.
+    const vat = mkEntry("d-vat", { kind: "errand", dueBy: "2026-12-28T11:00:00Z" });
+    const meeting = mkEntry("d-meeting", { dueBy: "2027-01-06T08:00:00Z", priority: 2 });
+    const long = buildAttentionQueue({
+      spaces: [],
+      decisions: [bareUrgent, errand, meeting, blockerP2, blockerP1, vat, mkEntry("d-plain", {})],
+      pending: [],
+      tasksByEnv: {},
+      offlineEnvs: new Map(),
+      openTurns: [],
+      snoozes: {},
+      sentReceipts: {},
+      now,
+    }).items.map((i) => ({
+      id: i.kind === "decision" ? i.entry.decision.id : i.key,
+      first: i.first,
+      reason: i.reason?.kind,
+    }));
+    expect(long.filter((i) => i.first)).toEqual([
+      { id: "d-vat", first: true, reason: "due_date" },
+      { id: "d-block-p1", first: true, reason: undefined },
+      { id: "d-meeting", first: true, reason: "due_date" },
+    ]);
+    expect(long.slice(3).map((i) => i.id)).toEqual([
+      "d-block-p2",
+      "d-plain",
+      "d-bare-urgent",
+      "d-errand",
     ]);
 
     // Side by side with other companies, the plan still decides before age.

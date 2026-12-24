@@ -3,7 +3,6 @@ import { T, useGT } from "gt-react";
 import { AlertTriangleIcon, ChevronDownIcon, ExternalLinkIcon } from "lucide-react";
 import { useState } from "react";
 import { Button } from "~/components/ui/button";
-import { ruleItems, type RuleItem } from "./board";
 import type { Workspace } from "./Dashboard";
 import { plainDisplayText } from "./decisions";
 import { CommentButton } from "./Feedback";
@@ -14,6 +13,11 @@ import { FounderMarkdown, muted, OpenThread, useDayLabel, clockTime, type Thread
 
 type Plan = CompanyPlanSummary<Workspace>;
 type View = "plan" | "teams" | "rules";
+
+interface RuleItem {
+  readonly title: string;
+  readonly detail: string;
+}
 
 function Doc({ plan, text, path }: { plan: Plan; text: string; path: string }) {
   const project = plan.primarySpace?.project;
@@ -83,14 +87,8 @@ function PlanView({ plan, now }: { plan: Plan; now: number }) {
       )}
       <div className="grid items-start gap-x-10 gap-y-9 @3xl:grid-cols-2">
         {part(gt`Direction`, horizon.direction)}
-        {part(gt`What is in the way`, horizon.bottlenecks)}
+        {part(gt`Next two months`, horizon.twoMonth)}
       </div>
-      {(horizon.twoMonth || horizon.twoWeek) && (
-        <div className="grid items-start gap-x-10 gap-y-9 @3xl:grid-cols-2">
-          {part(gt`Next two weeks`, horizon.twoWeek)}
-          {part(gt`Next two months`, horizon.twoMonth)}
-        </div>
-      )}
       {missions.length > 0 && (
         <Section title={gt`Big jobs under way`}>
           <ul className="space-y-5">
@@ -265,23 +263,6 @@ function TeamsView({
                       {gt`Works again: ${{ when: schedule(next) }}`}
                     </p>
                   )}
-                  <details>
-                    <summary className="cursor-pointer text-xs text-muted-foreground hover:text-foreground">
-                      <T>The department's own notes</T>
-                    </summary>
-                    <div className="mt-3 space-y-4">
-                      {department.sections.map((section) => (
-                        <div key={section.title}>
-                          <h4 className="font-semibold">{section.title}</h4>
-                          <Doc
-                            plan={plan}
-                            text={section.body}
-                            path={`departments/${department.slug}/STATE.md`}
-                          />
-                        </div>
-                      ))}
-                    </div>
-                  </details>
                 </article>
               );
             })}
@@ -333,14 +314,6 @@ function TeamsView({
   );
 }
 
-interface Rules {
-  readonly agentsDecide: string | null;
-  readonly goesOutAlone: string | null;
-  readonly waitsForYou: string | null;
-  readonly spendingAllowance: string | null;
-  readonly reservedExceptions: string | null;
-}
-
 function dedentLines(lines: readonly string[]): string {
   const nonEmpty = lines.filter((l) => l.trim().length > 0);
   if (nonEmpty.length === 0) return "";
@@ -351,11 +324,7 @@ function dedentLines(lines: readonly string[]): string {
     .trim();
 }
 
-function extractLabeledClause(
-  markdown: string,
-  labelPattern: RegExp,
-  stopPattern?: RegExp,
-): string | null {
+function extractLabeledClause(markdown: string, labelPattern: RegExp): string | null {
   const lines = markdown.replaceAll("\r\n", "\n").split("\n");
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
@@ -365,7 +334,6 @@ function extractLabeledClause(
     for (let j = i + 1; j < lines.length; j++) {
       const next = lines[j]!;
       if (/^##\s+/.test(next) || /^-\s+\*\*/.test(next)) break;
-      if (stopPattern && stopPattern.test(next)) break;
       rest.push(next);
     }
     const dedentedRest = dedentLines(rest);
@@ -376,49 +344,13 @@ function extractLabeledClause(
   return null;
 }
 
-function splitReservedExceptions(text: string | null): {
-  readonly main: string | null;
-  readonly reserved: string | null;
-} {
-  if (!text) return { main: null, reserved: null };
-  // "The earlier rules in DECISIONS.md … wait for him" sits under what agents decide, but is his.
-  const sentences = text.split(/(?<=[.!?])\s+(?=[A-Z])/);
-  const kept: string[] = [];
-  const reserved: string[] = [];
-  for (const s of sentences) {
-    if (
-      /\b(?:wait(?:s)? for (?:him|her|them|the board|you)|reserved to (?:him|her|them|the board|you)|earlier rules in `DECISIONS\.md` still hold)\b/i.test(
-        s,
-      )
-    ) {
-      reserved.push(s);
-    } else {
-      kept.push(s);
-    }
-  }
-  return {
-    main: kept.join(" ").trim() || null,
-    reserved: reserved.join(" ").trim() || null,
-  };
-}
-
-function readRules(authority: string): Rules {
-  const rawAgents = extractLabeledClause(authority, /^-\s+\*\*You decide yourself:?\*\*/i);
-  const split = splitReservedExceptions(rawAgents);
-  return {
-    agentsDecide: split.main,
-    goesOutAlone: extractLabeledClause(
-      authority,
-      /^-\s+\*\*What goes out without approval:?\*\*/i,
-      /^\s*Every other kind waits\b/i,
-    ),
-    waitsForYou: extractLabeledClause(authority, /^-\s+\*\*The board decides:?\*\*/i),
-    spendingAllowance: extractLabeledClause(
-      authority,
-      /^-\s+\*\*Standing spending allowance:?\*\*/i,
-    ),
-    reservedExceptions: split.reserved,
-  };
+/** The three lists of `board/rules.md`, whose lines are already short and in plain words. */
+function ruleLines(rules: string | null, heading: string): RuleItem[] {
+  const section = parsePlan(rules ?? "").find((part) => part.title === heading);
+  return (section?.body.match(/^- .+$/gm) ?? []).map((line) => ({
+    title: plainDisplayText(line.slice(2)),
+    detail: "",
+  }));
 }
 
 function RuleList({ items }: { items: readonly RuleItem[] }) {
@@ -447,8 +379,16 @@ function RulesView({ plan }: { plan: Plan }) {
   const gt = useGT();
   const { authority, nonGoals, timedLanes, groupKey } = plan;
   const { sections } = parseAuthority(authority ?? "");
-  const rules = readRules(authority ?? "");
-  const limitUnset = /^not (?:yet )?set/i.test(rules.spendingAllowance ?? "");
+  const lists = [
+    { title: gt`Agents decide`, lines: ruleLines(plan.rules, "Agents decide") },
+    { title: gt`Goes out without you`, lines: ruleLines(plan.rules, "Goes out without you") },
+    { title: gt`Waits for you`, lines: ruleLines(plan.rules, "Waits for you") },
+  ].filter(({ lines }) => lines.length > 0);
+  const spending = extractLabeledClause(
+    authority ?? "",
+    /^-\s+\*\*Standing spending allowance:?\*\*/i,
+  );
+  const limitUnset = /^not (?:yet )?set/i.test(spending ?? "");
   if (!authority) {
     return (
       <p className="text-muted-foreground">
@@ -458,32 +398,24 @@ function RulesView({ plan }: { plan: Plan }) {
   }
   return (
     <div className="space-y-9">
-      <div className="grid items-start gap-x-8 gap-y-9 @3xl:grid-cols-3">
-        <Section title={gt`Agents decide`} about={gt`What agents decide`} groupKey={groupKey}>
-          <RuleList items={ruleItems(rules.agentsDecide)} />
-        </Section>
-        <Section
-          title={gt`Goes out without you`}
-          about={gt`What goes out without you`}
-          groupKey={groupKey}
-        >
-          <RuleList items={ruleItems(rules.goesOutAlone)} />
-        </Section>
-        <Section title={gt`Waits for you`} about={gt`What waits for you`} groupKey={groupKey}>
-          <RuleList
-            items={[...ruleItems(rules.waitsForYou), ...ruleItems(rules.reservedExceptions)]}
-          />
-        </Section>
-      </div>
+      {lists.length > 0 && (
+        <div className="grid items-start gap-x-8 gap-y-9 @3xl:grid-cols-3">
+          {lists.map(({ title, lines }) => (
+            <Section key={title} title={title} about={title} groupKey={groupKey}>
+              <RuleList items={lines} />
+            </Section>
+          ))}
+        </div>
+      )}
 
-      {rules.spendingAllowance && (
+      {spending && (
         <Section title={gt`Monthly spending limit`}>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <p className="min-w-0 flex-1">
               {limitUnset ? (
                 <T>Not set, so agents ask you about every payment.</T>
               ) : (
-                plainDisplayText(rules.spendingAllowance)
+                plainDisplayText(spending)
               )}
             </p>
             <CommentButton

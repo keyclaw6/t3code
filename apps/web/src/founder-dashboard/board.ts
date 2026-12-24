@@ -71,11 +71,12 @@ export interface Blocker {
   readonly title: string;
   readonly detail: string;
   readonly unblocks: string | null;
-  readonly owner: "you" | "agents";
+  readonly owner: "you" | "agents" | "others";
 }
 
 /**
  * Reads the plan's numbered bottlenecks, `**Title:** what is going on. *Unblocks:* what ends it.`
+ * `*Unblocks (others):*` says that neither he nor the agents can end it.
  * Returns null when the section is written another way, so the caller shows the original text.
  */
 export function parseBlockers(markdown: string | null | undefined): Blocker[] | null {
@@ -89,75 +90,25 @@ export function parseBlockers(markdown: string | null | undefined): Blocker[] | 
     const text = raw.replace(/\s*\n\s*/g, " ").trim();
     const lead = /^\*\*(.+?)\*\*:?\s*(.*)$/.exec(text);
     if (!lead) return null;
-    const [detail = "", unblocks] = lead[2]!.split(/\s*\*{0,2}\bUnblocks(?::\*{0,2}|\*{0,2}:)\s*/i);
+    const [detail = "", others, unblocks] = lead[2]!.split(
+      /\s*\*{0,2}\bUnblocks(\s*\(others\))?(?::\*{0,2}|\*{0,2}:)\s*/i,
+    );
     blockers.push({
       title: plainDisplayText(lead[1]!).replace(/:$/, ""),
       detail: capitalize(plainDisplayText(detail)),
       unblocks: unblocks ? capitalize(plainDisplayText(unblocks)) : null,
-      owner: /\b(?:you|your|yours|dig|dit|din|dine)\b/i.test(unblocks ?? "") ? "you" : "agents",
+      owner: others
+        ? "others"
+        : /\b(?:you|your|yours|dig|dit|din|dine)\b/i.test(unblocks ?? "")
+          ? "you"
+          : "agents",
     });
   }
   return blockers;
 }
 
-export function capitalize(text: string): string {
+function capitalize(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
-}
-
-export interface RuleItem {
-  readonly title: string;
-  readonly detail: string;
-}
-
-/**
- * Turns an authority clause into scannable lines. Bullets keep their bold lead as the title; a long
- * sentence of `;`-separated permissions becomes one line each. The full wording stays as detail.
- */
-export function ruleItems(clause: string | null | undefined): RuleItem[] {
-  const text = (clause ?? "")
-    .replaceAll("\r\n", "\n")
-    .replace(/\s*\((?:decisions?|D)\s?\d[^)]*\)/g, "")
-    .trim();
-  if (!text) return [];
-  // Bold bullets are the rules, and plain ones under them belong to their detail.
-  const [intro = "", ...bullets] = text.split(
-    /^\s*-\s+\*\*/m.test(text) ? /^\s*-\s+(?=\*\*)/m : /^\s*-\s+/m,
-  );
-  const parts = bullets.length
-    ? // "Only these:" introduces the list. A whole sentence in front of it is a rule too.
-      [...(intro.trim() && !intro.trim().endsWith(":") ? [intro.trim()] : []), ...bullets]
-    : text
-        .replace(/\s*\n\s*/g, " ")
-        .replace(/,\s+as below\b/g, ", except what goes out without you")
-        .replace(/\s*\(see (?:above|below)\)/g, "")
-        .replace(/\s+below\b/g, "")
-        .replace(/\bthis file or the priorities above\b/g, "these rules or your priorities")
-        .replace(/`?DECISIONS\.md`?/g, "the decision list")
-        // "That covers …" explains the sentence before it.
-        .replace(/[.]\s+That covers\s+/g, ": ")
-        // A `;` inside parentheses qualifies the rule around it, often as an exception.
-        .replace(/\((?:[^()]|\([^()]*\))*\)/g, (aside) => aside.replaceAll(";", "\u0000"))
-        .split(/;\s+(?:and,?\s+)?|(?<=[.!?])\s+(?=[A-Z])/)
-        .map((part) => part.replaceAll("\u0000", ";"))
-        // How agents should go about it is theirs to know, not a rule he set.
-        .filter((part) => !/^(?:Bring|Departments|Do not ask|Prefer|Note)\b/.test(part));
-  return parts.flatMap((part) => {
-    const lead = bullets.length ? /^\*\*(.+?)\*\*:?\s*([\s\S]*)$/.exec(part) : null;
-    const full = capitalize(plainDisplayText(part)).replace(/[.;]$/, "");
-    if (!full) return [];
-    if (lead) {
-      return [
-        {
-          title: plainDisplayText(lead[1]!)
-            .replace(/\s*\([^)]*\d{4}[^)]*\)/, "")
-            .replace(/:$/, ""),
-          detail: capitalize(plainDisplayText(lead[2]!)),
-        },
-      ];
-    }
-    const head = shorten(full.split(/:\s| \(/)[0]!, 90);
-    return [{ title: head, detail: head === full ? "" : full }];
-  });
 }
 
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
@@ -195,9 +146,9 @@ export function choiceKind(choice: string): ChoiceKind {
   return /\b(?:not|ikke|don't)\b/i.test(words) ? "no" : "yes";
 }
 
-/** A choice without the agents' own mark, which the button shows in its own way. */
+/** A choice in plain words: no list number, and no mark the button shows in its own way. */
 export function choiceLabel(choice: string): string {
-  return choice.replace(/\s*\((?:anbefalet|recommended)\)/i, "");
+  return choice.replace(/^\d+[.):\s]+(?=\S)/, "").replace(/\s*\((?:anbefalet|recommended)\)/i, "");
 }
 
 /** Whether the question marks this choice as the agents' advice, on the button or in its table. */
@@ -245,7 +196,11 @@ export function errandSteps(text: string): {
     before: flat.slice(0, trail.index).trim(),
     steps: trail[1]!
       .split("→")
-      .map((step) => capitalize(plainDisplayText(step)))
+      // A name to type stands as it must be typed.
+      .map((step) => {
+        const text = plainDisplayText(step);
+        return step.trim().startsWith("`") ? text : capitalize(text);
+      })
       .filter(Boolean),
     after: flat
       .slice(trail.index + trail[0].length)
@@ -341,6 +296,27 @@ export interface PastDay<TSpace, TThread> {
   readonly entries: readonly PastEntry<TSpace, TThread>[];
   /** Routine bookkeeping of that day, counted instead of listed. */
   readonly quiet: Quiet;
+}
+
+/** From how many results of one team in one day the rest fold behind the newest. */
+const BUNCH_FROM = 3;
+
+/** Folds a day's run of results from one team into its newest, so a series is one line. */
+export function bunch<TSpace, TThread>(
+  entries: readonly PastEntry<TSpace, TThread>[],
+): { readonly entry: PastEntry<TSpace, TThread>; readonly more: PastEntry<TSpace, TThread>[] }[] {
+  const team = (entry: PastEntry<TSpace, TThread>) =>
+    entry.kind === "result" && entry.note ? `${entry.groupKey}:${entry.note}` : null;
+  const series = new Map<string, PastEntry<TSpace, TThread>[]>();
+  for (const entry of entries) {
+    const key = team(entry);
+    if (key) series.set(key, [...(series.get(key) ?? []), entry]);
+  }
+  return entries.flatMap((entry) => {
+    const all = series.get(team(entry) ?? "") ?? [];
+    if (all.length < BUNCH_FROM) return [{ entry, more: [] }];
+    return all[0] === entry ? [{ entry, more: all.slice(1) }] : [];
+  });
 }
 
 export type Quiet = Readonly<Partial<Record<OperationKind | "run", number>>>;
@@ -587,11 +563,25 @@ export function formatFeedback(input: {
 }
 
 /** An answer he is writing. Kept while he looks elsewhere, until it is sent. */
+/** What he did to one text or one piece of a question. A single text is the piece "main". */
+export interface PieceDraft {
+  /** The text as he left it. Absent until he types in it. */
+  readonly body?: string | undefined;
+  /** Mail and page fields he changed, by name. An emptied one is dropped. */
+  readonly headers?: Readonly<Record<string, string>> | undefined;
+  readonly out?: boolean | undefined;
+  readonly choice?: string | undefined;
+  /** Why he leaves it out. */
+  readonly words?: string | undefined;
+}
+
+export const MAIN_PIECE = "main";
+
 export interface AnswerDraft {
   readonly choice: string;
   readonly comment: string;
   readonly notes: readonly FeedbackNote[];
-  readonly editedText: string | null;
+  readonly pieces: Readonly<Record<string, PieceDraft>>;
   readonly showAgain: boolean;
   readonly never: boolean;
   readonly status: "idle" | "sending" | "sent" | "failed";
@@ -607,7 +597,7 @@ export const EMPTY_ANSWER: AnswerDraft = {
   choice: "",
   comment: "",
   notes: [],
-  editedText: null,
+  pieces: {},
   showAgain: false,
   never: false,
   status: "idle",
@@ -616,28 +606,75 @@ export const EMPTY_ANSWER: AnswerDraft = {
 
 export function isStarted(draft: AnswerDraft | undefined): boolean {
   return Boolean(
-    draft && (draft.choice || draft.comment.trim() || draft.notes.length || draft.editedText),
+    draft &&
+    (draft.choice ||
+      draft.comment.trim() ||
+      draft.notes.length ||
+      Object.values(draft.pieces).some(
+        (piece) => piece.out || piece.choice || piece.body !== undefined || piece.headers,
+      )),
   );
+}
+
+/** A text as the agents wrote it: the fields of a mail or a page, and what stands under them. */
+export interface OriginalText {
+  readonly headers: readonly { readonly key: string; readonly value: string }[];
+  readonly body: string;
+}
+
+/** The whole text with his changes in it, or null when it says what it said before. */
+function rewritten(original: OriginalText | null, piece: PieceDraft | undefined): string | null {
+  if (!original || !piece) return null;
+  const body = (piece.body ?? original.body).trim();
+  const headers = original.headers.map(({ key, value }) => ({
+    key,
+    value: (piece.headers?.[key] ?? value).trim(),
+  }));
+  const fields = headers.some(
+    ({ value }, index) => value !== original.headers[index]!.value.trim(),
+  );
+  if (!body || (!fields && body === original.body.trim())) return null;
+  if (!fields) return body;
+  const lines = headers.filter(({ value }) => value).map(({ key, value }) => `${key}: ${value}`);
+  return `${lines.join("\n")}\n\n${body}`;
+}
+
+/** He has typed in the text and left nothing: neither a new text nor a yes to the old one. */
+function emptied(original: OriginalText | null, piece: PieceDraft | undefined): boolean {
+  return Boolean(original?.body.trim()) && piece?.body !== undefined && !piece.body.trim();
+}
+
+function remarksOf(draft: AnswerDraft) {
+  return draft.notes
+    .filter((note) => note.text.trim())
+    .map(
+      (note) =>
+        `On “${note.quote.trim()}”${note.about ? ` (${note.about})` : ""}: ${note.text.trim()}`,
+    );
 }
 
 /**
  * What his answer says, from everything on screen and nothing else. The choice he made last
  * decides: a rewrite belongs to a yes or a change, so after a no it is kept but never sent.
  */
-export function readAnswer(draft: AnswerDraft, kind: ChoiceKind | null, original: string | null) {
-  const rewriting = draft.editedText !== null && kind !== "no" && kind !== "other";
-  const text = draft.editedText?.trim() ?? "";
-  const rewrite = rewriting && text && text !== original?.trim() ? text : null;
+export function readAnswer(
+  draft: AnswerDraft,
+  kind: ChoiceKind | null,
+  original: OriginalText | null,
+) {
+  const piece = draft.pieces[MAIN_PIECE];
+  const rewriting = kind !== "no" && kind !== "other";
+  const rewrite = rewriting ? rewritten(original, piece) : null;
   const canAskAgain = kind === "edit" || rewrite !== null;
   const again = canAskAgain && draft.showAgain;
-  const remarks = draft.notes.filter((note) => note.text.trim());
+  const remarks = remarksOf(draft);
   const comment = draft.comment.trim();
 
   const parts = [
     // His rewritten text says it all. "Change the text" or a yes before "show me again" would confuse.
     rewrite !== null && (kind === "edit" || again) ? "" : draft.choice.trim(),
     comment,
-    ...remarks.map((note) => `On “${note.quote.trim()}”: ${note.text.trim()}`),
+    ...remarks,
   ].filter(Boolean);
   if (rewrite !== null) {
     parts.push(
@@ -669,8 +706,98 @@ export function readAnswer(draft: AnswerDraft, kind: ChoiceKind | null, original
     needsWords:
       (kind === "edit" && rewrite === null && bare) ||
       // Nor does a yes to a text he has emptied.
-      (kind === "yes" && rewriting && !text),
+      (kind !== "no" && kind !== "other" && emptied(original, piece)),
     onlyRemarks: !draft.choice && !comment && remarks.length > 0 && rewrite === null,
+  };
+}
+
+/** One piece of a campaign or of any question with several parts. */
+export interface Piece {
+  readonly key: string;
+  readonly original: OriginalText | null;
+  /** Its own options, for a piece that is a small choice and not a finished text. */
+  readonly choices: readonly string[];
+}
+
+export type PieceState = "open" | "yes" | "edited" | "out" | "no" | "picked";
+
+/** Where one piece stands, given his yes or no to all of them. */
+function pieceState(
+  piece: Piece,
+  draft: PieceDraft | undefined,
+  all: "yes" | "no" | null,
+): PieceState {
+  if (all === "no") return "no";
+  if (draft?.out) return "out";
+  if (piece.choices.length) return draft?.choice ? "picked" : "open";
+  if (rewritten(piece.original, draft) !== null) return "edited";
+  return all === "yes" && !emptied(piece.original, draft) ? "yes" : "open";
+}
+
+/**
+ * One answer to all the pieces at once: his yes covers every piece he has not changed or left out.
+ * The message has a line for each, so an agent never has to work out what a yes covered.
+ */
+export function readBatch(draft: AnswerDraft, pieces: readonly Piece[], all: "yes" | "no" | null) {
+  const states = pieces.map((piece) => pieceState(piece, draft.pieces[piece.key], all));
+  const count = (state: PieceState) => states.filter((s) => s === state).length;
+  const counts = {
+    yes: count("yes"),
+    edited: count("edited"),
+    out: count("out"),
+    picked: count("picked"),
+    open: count("open"),
+  };
+  const comment = draft.comment.trim();
+  const remarks = remarksOf(draft);
+  const touched = counts.edited + counts.out + counts.picked > 0 || all !== null;
+  const again = counts.edited > 0 && draft.showAgain;
+
+  const lines = pieces.map((piece, index) => {
+    const mine = draft.pieces[piece.key];
+    switch (states[index]!) {
+      case "yes":
+        return `- ${piece.key}: yes, unchanged`;
+      case "no":
+        return `- ${piece.key}: no`;
+      case "out":
+        return `- ${piece.key}: left out${mine?.words?.trim() ? `. “${mine.words.trim()}”` : ""}`;
+      case "picked":
+        return `- ${piece.key}: ${mine!.choice}`;
+      case "edited":
+        return `- ${piece.key}: ${again ? "use my wording below, and show me the finished version before it goes out" : "yes, with my wording. Use exactly this text"}:\n\n${rewritten(piece.original, mine)}\n`;
+      default:
+        return `- ${piece.key}: not answered yet`;
+    }
+  });
+  const said = [
+    counts.yes && `yes to ${counts.yes}`,
+    counts.edited && `${counts.edited} with my wording`,
+    counts.picked && `${counts.picked} answered`,
+    counts.out && `${counts.out} left out`,
+  ].filter(Boolean);
+  const head = all === "no" ? `No to all ${pieces.length}` : capitalize(said.join(", "));
+
+  const bare = !comment && remarks.length === 0;
+  const outcome: ReviewOutcome | undefined =
+    all === "no"
+      ? "rejected"
+      : !touched || (counts.picked > 0 && !counts.yes && !counts.edited && !counts.out)
+        ? undefined
+        : counts.edited || counts.out || !bare
+          ? "edited"
+          : "unchanged";
+  return {
+    text: [touched ? [`${head}.`, ...lines].join("\n") : "", comment, ...remarks]
+      .filter(Boolean)
+      .join("\n"),
+    outcome,
+    states,
+    counts,
+    again,
+    /** Something is answered and something is not, so the message would leave him a question. */
+    incomplete: touched && counts.open > 0,
+    onlyRemarks: !touched && !comment && remarks.length > 0,
   };
 }
 

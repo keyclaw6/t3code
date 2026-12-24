@@ -16,7 +16,7 @@ import {
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
-import { ArrowLeftIcon, CheckIcon } from "lucide-react";
+import { ArrowLeftIcon, CheckIcon, StarIcon } from "lucide-react";
 import { useEffect, useEffectEvent, useState, type ComponentProps } from "react";
 import { ChildApproval } from "~/components/chat/ChildThreadApprovals";
 import { Button } from "~/components/ui/button";
@@ -31,17 +31,10 @@ import type { Workspace } from "./Dashboard";
 import { DecisionCard } from "./DecisionCard";
 import { parseBoardMembers, plainDisplayText } from "./decisions";
 import { useFeedback } from "./Feedback";
-import {
-  groupByNeed,
-  ItemMark,
-  itemTitle,
-  useNeedKinds,
-  useReasonLabel,
-  waitingSince,
-} from "./needs";
+import { groupByNeed, ItemFacts, ItemMark, itemTitle, splitFirst, useNeedKinds } from "./needs";
 import { asksElsewhere, ElsewhereLink } from "./Overview";
 import { images, type Pending } from "./records";
-import type { AttentionItem, CompanyPlanSummary, MergedDecisionEntry, OpenTurn } from "./scope";
+import type { AttentionItem, CompanyPlanSummary, MergedDecisionEntry } from "./scope";
 import {
   FounderMarkdown,
   muted,
@@ -337,8 +330,9 @@ export function isTypingTarget(target: EventTarget | null): boolean {
   );
 }
 
-function idleKey(thread: Thread): string {
-  return `idle:${thread.environmentId}:${thread.id}`;
+/** The list scrolls on its own, so the one he is at follows him down it. */
+function keepInView(row: HTMLButtonElement | null) {
+  row?.scrollIntoView({ block: "nearest" });
 }
 
 /** A decision's draft belongs to the version he was shown. */
@@ -368,7 +362,6 @@ export function NeedsYou({
   tasksByEnv,
   offlineEnvs,
   now,
-  idle,
   answers,
   onAnswer,
   onSnooze,
@@ -384,8 +377,6 @@ export function NeedsYou({
   tasksByEnv: Readonly<Record<string, readonly ScheduledTask[] | null>>;
   offlineEnvs: ReadonlyMap<string, string>;
   now: number;
-  /** Conversations left open that ask nothing: worth a look, never counted. */
-  idle: readonly OpenTurn<Workspace>[];
   answers: Readonly<Record<string, AnswerDraft>>;
   onAnswer: (key: string, change: Partial<AnswerDraft>) => void;
   onSnooze: (entry: MergedDecisionEntry<Workspace>) => void;
@@ -396,9 +387,8 @@ export function NeedsYou({
   const gt = useGT();
   const kinds = useNeedKinds();
   const duration = useDuration();
-  const reasonLabel = useReasonLabel();
   const { comment } = useFeedback();
-  const [background, setBackground] = useState(false);
+  const [why, setWhy] = useState(false);
   const [reading, setReading] = useState<string | null>(null);
 
   const { items } = queue;
@@ -406,8 +396,7 @@ export function NeedsYou({
     0,
     items.findIndex((item) => item.key === selected),
   );
-  const chat = idle.find(({ thread }) => idleKey(thread) === selected);
-  const active = chat ? undefined : items[index];
+  const active = items[index];
   const held = queue.prepared.find((entry) => `${entry.groupKey}:${entry.decision.id}` === reading);
   const planOf = new Map(plans.map((plan) => [plan.groupKey, plan] as const));
   const elsewhere = asksElsewhere(plans);
@@ -427,13 +416,13 @@ export function NeedsYou({
   function move(step: 1 | -1) {
     const next = items[index + step];
     if (!next) return;
-    setBackground(false);
+    setWhy(false);
     setReading(null);
     onSelect(next.key);
   }
 
   // Every question opens at its beginning, or he could approve a text without seeing its top.
-  const shown = held ? reading : chat ? selected : (active?.key ?? null);
+  const shown = held ? reading : (active?.key ?? null);
   const start = useEffectEvent(onShown);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scroll position is DOM state outside React
   useEffect(() => {
@@ -449,7 +438,7 @@ export function NeedsYou({
       move(key === "j" ? 1 : -1);
     } else if (key === "b" && active?.kind === "decision") {
       event.preventDefault();
-      setBackground((open) => !open);
+      setWhy((open) => !open);
     }
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window keyboard navigation for the queue
@@ -483,8 +472,8 @@ export function NeedsYou({
     offlineEnvs,
     boardMembers: parseBoardMembers(entry.authority),
     now,
-    backgroundOpen: background,
-    onBackground: setBackground,
+    whyOpen: why,
+    onWhy: setWhy,
     draft: answers[key] ?? EMPTY_ANSWER,
     onDraft: (change: Partial<AnswerDraft>) => {
       onAnswer(key, change);
@@ -494,11 +483,46 @@ export function NeedsYou({
   });
 
   const open = selected !== null || held !== undefined;
+  const { first, rest } = splitFirst(items);
+  const row = (item: AttentionItem<Workspace>) => {
+    const current = !held && active?.key === item.key;
+    return (
+      <button
+        key={item.key}
+        ref={current ? keepInView : undefined}
+        type="button"
+        aria-current={current ? "true" : undefined}
+        onClick={() => {
+          setWhy(false);
+          setReading(null);
+          onSelect(item.key);
+        }}
+        className={`flex w-full items-start gap-2.5 rounded-lg border-l-2 px-2.5 py-2 text-left ${
+          current
+            ? "@4xl:border-primary @4xl:bg-foreground/10"
+            : "border-transparent hover:bg-foreground/5"
+        }`}
+      >
+        <ItemMark item={item} />
+        <span className="min-w-0 flex-1">
+          <span className="line-clamp-2 leading-snug">{itemTitle(item)}</span>
+          <ItemFacts item={item} showCompany={showCompany} now={now}>
+            {isStarted(answers[answerKey(item)]) && (
+              <span className="text-foreground">
+                {" "}
+                · <T>answer not sent</T>
+              </span>
+            )}
+          </ItemFacts>
+        </span>
+      </button>
+    );
+  };
   return (
     <div className="grid items-start gap-6 @4xl:grid-cols-[16.5rem_minmax(0,1fr)]">
       <nav
         aria-label={gt`Waiting for you`}
-        className={`min-w-0 space-y-5 @4xl:sticky @4xl:top-0 ${open ? "@max-4xl:hidden" : ""}`}
+        className={`min-w-0 space-y-5 @4xl:sticky @4xl:top-0 @4xl:max-h-[calc(100dvh-5.5rem)] @4xl:overflow-y-auto @4xl:overscroll-contain ${open ? "@max-4xl:hidden" : ""}`}
       >
         {items.length === 0 && (
           <div className="space-y-1 py-2">
@@ -507,7 +531,16 @@ export function NeedsYou({
             </p>
           </div>
         )}
-        {groupByNeed(items).map((group) => {
+        {first.length > 0 && (
+          <section aria-label={gt`Start here`} className="space-y-1">
+            <h2 className="flex items-center gap-2 pb-0.5 font-semibold">
+              <StarIcon className="size-4 text-primary" aria-hidden />
+              <T>Start here</T>
+            </h2>
+            {first.map(row)}
+          </section>
+        )}
+        {groupByNeed(rest).map((group) => {
           const { label, Icon, tint } = kinds[group.need];
           return (
             <section key={group.need} aria-label={label} className="space-y-1">
@@ -518,45 +551,7 @@ export function NeedsYou({
                   {group.items.length}
                 </span>
               </h2>
-              {group.items.map((item) => {
-                const current = !held && active?.key === item.key;
-                const started = isStarted(answers[answerKey(item)]);
-                const since = waitingSince(item);
-                const due = reasonLabel(item.reason);
-                return (
-                  <button
-                    key={item.key}
-                    type="button"
-                    aria-current={current ? "true" : undefined}
-                    onClick={() => {
-                      setBackground(false);
-                      setReading(null);
-                      onSelect(item.key);
-                    }}
-                    className={`flex w-full items-start gap-2.5 rounded-lg border-l-2 px-2.5 py-2 text-left ${
-                      current
-                        ? "@4xl:border-primary @4xl:bg-foreground/10"
-                        : "border-transparent hover:bg-foreground/5"
-                    }`}
-                  >
-                    <ItemMark item={item} />
-                    <span className="min-w-0 flex-1">
-                      <span className="line-clamp-2 leading-snug">{itemTitle(item)}</span>
-                      <span className="mt-0.5 block text-xs text-muted-foreground">
-                        {due && <span className="font-medium text-warning">{due} · </span>}
-                        {showCompany && `${item.companyName}${since ? " · " : ""}`}
-                        {since !== null && duration(now - since)}
-                        {started && (
-                          <span className="text-foreground">
-                            {" "}
-                            · <T>answer not sent</T>
-                          </span>
-                        )}
-                      </span>
-                    </span>
-                  </button>
-                );
-              })}
+              {group.items.map(row)}
             </section>
           );
         })}
@@ -593,34 +588,14 @@ export function NeedsYou({
         {(queue.prepared.length > 0 ||
           queue.broken.length > 0 ||
           unreadable.length > 0 ||
-          elsewhere.length > 0 ||
-          idle.length > 0) && (
+          elsewhere.length > 0) && (
           <div className="space-y-2 border-t border-border pt-4 text-xs text-muted-foreground">
-            {idle.length > 0 && (
-              <div>
-                <p>
-                  <T>Open conversations that ask nothing of you</T>
-                </p>
-                {idle.map(({ thread }) => (
-                  <button
-                    key={idleKey(thread)}
-                    type="button"
-                    aria-current={!held && selected === idleKey(thread) ? "true" : undefined}
-                    className="block w-full py-1 text-left leading-snug hover:text-foreground aria-current:text-foreground"
-                    onClick={() => {
-                      setReading(null);
-                      onSelect(idleKey(thread));
-                    }}
-                  >
-                    {thread.title}
-                  </button>
-                ))}
-              </div>
-            )}
             {queue.prepared.length > 0 && (
               <details>
                 <summary className="cursor-pointer hover:text-foreground">
-                  {gt`${{ n: queue.prepared.length }} more are being held back until you have answered these`}
+                  {queue.prepared.length === 1
+                    ? gt`1 more is on its way`
+                    : gt`${{ n: queue.prepared.length }} more are on their way`}
                 </summary>
                 <ul className="mt-1.5 space-y-0.5">
                   {queue.prepared.map((entry) => (
@@ -687,14 +662,6 @@ export function NeedsYou({
           <DecisionCard
             key={`held:${held.decision.id}`}
             {...shared(held, `held:${held.decision.id}`)}
-          />
-        ) : chat ? (
-          <OpenTurnCard
-            key={idleKey(chat.thread)}
-            thread={chat.thread}
-            space={chat.space}
-            now={now}
-            {...textDraft(idleKey(chat.thread))}
           />
         ) : active?.kind === "decision" ? (
           <DecisionCard

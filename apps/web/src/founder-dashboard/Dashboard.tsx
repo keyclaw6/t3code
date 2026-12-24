@@ -521,7 +521,6 @@ export default function Dashboard() {
                 spaces={spaces}
                 items={queue.items}
                 past={past}
-                tasks={tasks}
                 focused={focused}
                 now={now}
                 lastVisit={lastVisit}
@@ -543,9 +542,6 @@ export default function Dashboard() {
                 tasksByEnv={tasksByEnv}
                 offlineEnvs={offlineEnvs}
                 now={now}
-                idle={openTurns.filter(
-                  (turn) => turn.question === null && spaces.includes(turn.space),
-                )}
                 answers={answers}
                 onAnswer={(key, change) =>
                   setAnswers((old) => ({
@@ -626,7 +622,7 @@ export default function Dashboard() {
                 [
                   ["C", gt`Comment on the company`],
                   ["J  K", gt`Next and previous question`],
-                  ["B", gt`Background of the open question`],
+                  ["B", gt`Why: the reasoning behind the open question`],
                   ["⌘ Enter", gt`Send what you wrote`],
                   ["G then O N P C", gt`Overview, Needs you, Past, Company`],
                   ["R", gt`Read everything again now`],

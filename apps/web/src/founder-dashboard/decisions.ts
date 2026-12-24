@@ -78,6 +78,9 @@ export interface DecisionAsk {
   readonly copy?: CopyRef | undefined;
   readonly images?: readonly string[] | undefined;
   readonly artifact?: DecisionArtifact | undefined;
+  /** When it goes out, in the agents' words, such as "Mon 4 Jan". */
+  readonly when?: string | undefined;
+  readonly link?: string | undefined;
 }
 
 export interface DecisionDraftSummary {
@@ -329,6 +332,8 @@ const JsonItemSchema = Schema.Struct({
   images: Schema.optional(Schema.Array(nonEmpty)),
   choices: Schema.optional(Schema.Array(nonEmpty)),
   artifact: Schema.optional(JsonArtifactSchema),
+  when: optionalText,
+  link: optionalText,
 });
 
 const JsonDecisionMetaSchema = Schema.Struct({
@@ -835,11 +840,13 @@ function parseV2Decision(
       asks.push({
         key: item.key,
         text: item.text ?? layer0,
-        replies: item.choices ?? meta.choices ?? [],
+        replies: item.choices ?? [],
         answerLine: null,
         copy,
         images: [...new Set(imgs)],
         artifact: item.artifact,
+        when: item.when,
+        link: item.link && /^https:\/\//i.test(item.link) ? item.link : undefined,
       });
     }
   } else {
@@ -861,12 +868,14 @@ function parseV2Decision(
   const distinctImages = [
     ...new Set([...listedImages, ...itemImages, ...extractMediaPaths(layer0)]),
   ];
-  if (distinctImages.length > 8) {
+  // Eight pictures for one question, or for each piece of a campaign.
+  const imageLimit = 8 * Math.max(1, meta.items?.length ?? 1);
+  if (distinctImages.length > imageLimit) {
     warnings.push(
-      `Decision declares ${distinctImages.length} distinct images (maximum 8 for verified quick reply)`,
+      `Decision declares ${distinctImages.length} distinct images (maximum ${imageLimit} for verified quick reply)`,
     );
   }
-  const allImages = distinctImages.slice(0, 8);
+  const allImages = distinctImages.slice(0, imageLimit);
   const checkArtifactCopy = (
     art: DecisionArtifact | undefined,
     hasCopy: boolean,

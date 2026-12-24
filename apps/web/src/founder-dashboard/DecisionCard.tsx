@@ -8,14 +8,17 @@ import {
   AlertTriangleIcon,
   ArrowUpRightIcon,
   CheckIcon,
+  ChevronDownIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
   ClockIcon,
   FileTextIcon,
   MoreHorizontalIcon,
   OctagonXIcon,
+  PencilIcon,
   SendIcon,
   TimerOffIcon,
+  Undo2Icon,
 } from "lucide-react";
 import { useRef, useState } from "react";
 import { Badge } from "~/components/ui/badge";
@@ -26,17 +29,21 @@ import { newMessageId } from "~/lib/utils";
 import { serverEnvironment } from "~/state/server";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
 import { useAtomCommand } from "~/state/use-atom-command";
+import { BatchPieces, BatchTiles, editorId, readPieces, startEditing } from "./Batch";
 import {
   choiceKind,
   errandSteps,
   choiceLabel,
   isRecommended,
+  MAIN_PIECE,
   readAnswer,
+  readBatch,
   type AnswerDraft,
   type ChoiceKind,
+  type PieceDraft,
 } from "./board";
 import type { Workspace } from "./Dashboard";
-import { DecisionArtifactPreview, editableText, PLATFORM_NAME } from "./DecisionArtifact";
+import { DecisionArtifactPreview, originalText, PLATFORM_NAME } from "./DecisionArtifact";
 import {
   canDisableScheduledTask,
   detectLegacyArtifact,
@@ -130,8 +137,8 @@ function TimerBadge({ timer }: { timer: LiveTimerStatus }) {
   }
 }
 
-/** The full record behind a question: why, evidence, sources. One place, one click away. */
-function BackgroundSheet({
+/** What the agents keep for themselves: sources, numbers and the whole record. Never the reason. */
+function NotesSheet({
   entry,
   receipts,
   onClose,
@@ -146,56 +153,90 @@ function BackgroundSheet({
       <SheetPopup>
         <SheetHeader>
           <SheetTitle>
-            <T>Background</T>
+            <T>The agents' notes</T>
           </SheetTitle>
         </SheetHeader>
         {/* Focusable, so opening the sheet starts at the top and the arrow keys scroll it. */}
         <div
           tabIndex={0}
-          className="space-y-6 overflow-y-auto p-5 text-sm outline-none wrap-anywhere"
+          className="space-y-3 overflow-y-auto p-5 text-xs outline-none wrap-anywhere"
         >
-          {decision.why && (
-            <FounderMarkdown
-              text={decision.why}
-              project={space.project}
-              documentPath={decision.path}
-            />
-          )}
-          {decision.evidence && (
-            <FounderMarkdown
-              text={decision.evidence}
-              project={space.project}
-              documentPath={decision.path}
-            />
-          )}
-          <details open={!decision.why && !decision.evidence}>
-            <summary className="cursor-pointer text-muted-foreground hover:text-foreground">
-              <T>The agents' full record</T>
-            </summary>
-            <div className="mt-3 text-xs">
-              <FounderMarkdown
-                text={decision.raw.replace(/```json decision[\s\S]*?```/, "")}
-                project={space.project}
-                documentPath={decision.path}
-              />
-              <p className={`${muted} mt-3`}>
-                <code>{decision.path}</code>
-              </p>
-              {receipts.map((receipt) => (
-                <p key={receipt.label} className={muted}>
-                  <code>
-                    {receipt.label}
-                    {receipt.blob ? `@${receipt.blob.slice(0, 12)}` : ""}
-                  </code>
-                </p>
-              ))}
-            </div>
-          </details>
+          <FounderMarkdown
+            text={decision.raw.replace(/```json decision[\s\S]*?```/, "")}
+            project={space.project}
+            documentPath={decision.path}
+          />
+          <p className={muted}>
+            <code>{decision.path}</code>
+          </p>
+          {receipts.map((receipt) => (
+            <p key={receipt.label} className={muted}>
+              <code>
+                {receipt.label}
+                {receipt.blob ? `@${receipt.blob.slice(0, 12)}` : ""}
+              </code>
+            </p>
+          ))}
         </div>
       </SheetPopup>
     </Sheet>
   );
 }
+
+/** The reason in one line. The rest of the reasoning opens under it, beside what it is about. */
+function Why({
+  text,
+  open,
+  onOpen,
+  space,
+  documentPath,
+}: {
+  text: string;
+  open: boolean;
+  onOpen: (open: boolean) => void;
+  space: Workspace;
+  documentPath: string;
+}) {
+  const [first = "", ...rest] = text.trim().split(/\n\s*\n/);
+  const more = rest.join("\n\n");
+  const line = (
+    <span className="min-w-0 flex-1 leading-relaxed">
+      <span className="font-semibold">
+        <T>Why:</T>
+      </span>{" "}
+      {plainDisplayText(first)}
+    </span>
+  );
+  return (
+    <section data-why className="max-w-prose rounded-lg bg-foreground/5">
+      {more ? (
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => onOpen(!open)}
+          className="flex w-full items-start gap-2 rounded-lg px-3.5 py-2.5 text-left hover:bg-foreground/5"
+        >
+          {line}
+          <ChevronDownIcon
+            aria-hidden
+            className={`mt-1 size-4 shrink-0 text-muted-foreground transition-transform ${open ? "rotate-180" : ""}`}
+          />
+        </button>
+      ) : (
+        <p className="flex px-3.5 py-2.5">{line}</p>
+      )}
+      {more && open && (
+        <div className="px-3.5 pb-3">
+          <FounderMarkdown text={more} project={space.project} documentPath={documentPath} />
+        </div>
+      )}
+    </section>
+  );
+}
+
+/** His one yes or no to every piece of a campaign. */
+const YES_TO_ALL = "Yes to all";
+const NO_TO_ALL = "No to all";
 
 export function DecisionCard({
   entry,
@@ -208,8 +249,8 @@ export function DecisionCard({
   draft,
   onDraft,
   position,
-  backgroundOpen,
-  onBackground,
+  whyOpen,
+  onWhy,
   onSnooze,
   onAnswered,
 }: {
@@ -230,8 +271,8 @@ export function DecisionCard({
         readonly onMove: (step: 1 | -1) => void;
       }
     | undefined;
-  backgroundOpen: boolean;
-  onBackground: (open: boolean) => void;
+  whyOpen: boolean;
+  onWhy: (open: boolean) => void;
   onSnooze?: (() => void) | undefined;
   onAnswered?: (() => void) | undefined;
 }) {
@@ -246,6 +287,7 @@ export function DecisionCard({
   const answerable = item !== undefined;
 
   const [generalOpen, setGeneralOpen] = useState(false);
+  const [notesOpen, setNotesOpen] = useState(false);
   const [actor, setActor] = useState(() => initialActor(entry.groupKey, boardMembers));
   const [stopStatus, setStopStatus] = useState<string | null>(null);
   const [stopBusy, setStopBusy] = useState(false);
@@ -308,21 +350,17 @@ export function DecisionCard({
     entry.companyName,
     copies.flatMap((c) => (c.found?.text ? [c.found.text] : [])),
   );
-  const perAsk =
-    decision.asks.length > 1 &&
-    decision.asks.some((ask) => ask.artifact || ask.copy || (ask.images?.length ?? 0) > 0);
+  const batch =
+    !decision.legacy && decision.asks.length > 1
+      ? readPieces(decision, entry.companyName, space.files?.copySections ?? {})
+      : null;
   const hasMaterial =
-    perAsk ||
+    batch !== null ||
     artifact !== null ||
     copies.length > 0 ||
     decision.images.length > 0 ||
     decision.preview !== null ||
     decision.commit !== null;
-  // One text shown once is the only case where "my version" is unambiguous.
-  const editable =
-    !perAsk && copies.length === 1 && copies[0]!.found?.text && artifact?.type !== "web"
-      ? editableText(artifact, copies[0]!.found.text)
-      : "";
   const summary =
     decision.intro ||
     decision.asks
@@ -332,22 +370,37 @@ export function DecisionCard({
   const errand = decision.kind === "errand" ? errandSteps(summary) : null;
 
   // A newer unsent version, missing text or an unreadable commit all mean: do not say yes blindly.
-  const yesBlocked = decision.draft !== null || missingCopy || commitBlocked;
-  const original = editable && !yesBlocked ? editable : null;
-  const named = [...new Set(decision.asks.flatMap((ask) => ask.replies))];
   const outdated = decision.draft !== null;
+  const unread = batch
+    ? batch.some((piece) => piece.missing && !draft.pieces[piece.key]?.out)
+    : missingCopy;
+  const yesBlocked = outdated || unread || commitBlocked;
+  // One text shown once is the only case where "my version" is unambiguous.
+  const only = !batch && !yesBlocked && copies.length === 1 ? copies[0]!.found?.text : null;
+  const original = only && artifact?.type !== "web" ? originalText(artifact, only) : null;
+  const named = [...new Set(decision.asks.flatMap((ask) => ask.replies))];
+  // Pieces that are only small choices are answered one by one. A yes to all would say nothing.
+  const approvable = batch?.some((piece) => !piece.choices.length) ?? false;
   const choices = outdated
     ? [gt`Show me the newest version`]
-    : named.length
-      ? named
-      : decision.kind === "errand"
-        ? [gt`Done`]
-        : [gt`Approve`, gt`Change`, gt`No`];
+    : batch
+      ? approvable
+        ? [YES_TO_ALL, NO_TO_ALL]
+        : []
+      : named.length
+        ? // He changes a text where it stands, so a button for it would only be in the way.
+          named.filter((option) => original === null || choiceKind(option) !== "edit")
+        : decision.kind === "errand"
+          ? [gt`Done`]
+          : original === null
+            ? [gt`Approve`, gt`Change`, gt`No`]
+            : [gt`Approve`, gt`No`];
   const kindOf = (option: string): ChoiceKind => {
     if (outdated) return "other";
+    if (batch) return option === YES_TO_ALL ? "yes" : "no";
     if (named.length) return choiceKind(option);
     if (decision.kind === "errand") return "other";
-    return (["yes", "edit", "no"] as const)[choices.indexOf(option)] ?? "other";
+    return option === choices[0] ? "yes" : option === choices.at(-1) ? "no" : "edit";
   };
   // Without the text in front of him, only a no, a change or his own words make sense.
   const blocked = (option: string) =>
@@ -357,15 +410,18 @@ export function DecisionCard({
   // The question may have changed under a choice he already made. Then it is no longer his answer.
   const choice = choices.includes(draft.choice) && !blocked(draft.choice) ? draft.choice : "";
   const chosen = choice ? kindOf(choice) : null;
-  const answer = readAnswer(
-    { ...draft, choice, editedText: original === null ? null : draft.editedText },
-    chosen,
-    original,
-  );
+  const answer = readAnswer({ ...draft, choice }, chosen, original);
+  const all = chosen === "yes" || chosen === "no" ? chosen : null;
+  const total = batch && !outdated ? readBatch({ ...draft, choice }, batch, all) : null;
+  const reply = total ?? answer;
+  const needsWords = total ? total.incomplete : answer.needsWords;
+  const kept = answer.rewriting
+    ? null
+    : readAnswer({ ...draft, choice: "" }, null, original).hasRewrite;
   const sending = draft.status === "sending";
   const actorReady = boardMembers.length <= 1 || Boolean(actor);
   const sendDisabled =
-    !targetThread || !canSend || !answer.text || answer.needsWords || !actorReady || sending;
+    !targetThread || !canSend || !reply.text || needsWords || !actorReady || sending;
 
   function write(change: Partial<AnswerDraft>) {
     onDraft({
@@ -385,17 +441,16 @@ export function DecisionCard({
   function choose(option: string) {
     const next = choice === option ? "" : option;
     const kind = next ? kindOf(next) : null;
-    if (kind === "edit" && original !== null) {
-      write({ choice: next, editedText: draft.editedText ?? original });
-      return;
-    }
-    // An untouched copy of the text is not a rewrite worth keeping.
-    write({
-      choice: next,
-      ...(draft.editedText?.trim() === original?.trim() ? { editedText: null } : {}),
-    });
-    if (kind === "edit" || kind === "no") composerRef.current?.focus();
+    write({ choice: next });
+    if (kind === "edit" || (kind === "no" && !batch)) composerRef.current?.focus();
   }
+
+  const changePiece = (key: string, change: Partial<PieceDraft>) =>
+    write({
+      // Typing in a text or taking a piece out says he is past a no.
+      ...(chosen === "no" || (chosen === "other" && !outdated) ? { choice: "" } : {}),
+      pieces: { ...draft.pieces, [key]: { ...draft.pieces[key], ...change } },
+    });
 
   async function submit() {
     if (sendDisabled || !route) return;
@@ -406,8 +461,8 @@ export function DecisionCard({
         actor,
         company: entry.companyName,
         decision,
-        answer: answer.text,
-        outcome: answer.outcome,
+        answer: reply.text,
+        outcome: reply.outcome,
         suggestNonGoal: chosen === "no" && draft.never,
         seen: receipts,
         fallbackNote: route.guessed ? "If this isn't yours, pass it to the lead." : undefined,
@@ -421,7 +476,7 @@ export function DecisionCard({
     recordSaid({
       groupKey: entry.groupKey,
       about: plainDisplayText(decision.title),
-      text: answer.text,
+      text: reply.text,
       environmentId: route.thread.environmentId,
       threadId: route.thread.id,
       decisionId: decision.id,
@@ -480,16 +535,52 @@ export function DecisionCard({
 
   const since = item ? waitingSince(item) : null;
   const due = item ? reasonLabel(item.reason) : null;
+  const mainEditor = editorId(decision.id, MAIN_PIECE);
   const edit =
-    answer.rewriting && original !== null
+    original !== null && answerable
       ? {
-          value: draft.editedText ?? "",
-          onChange: (editedText: string) => write({ editedText }),
+          id: mainEditor,
+          piece: draft.pieces[MAIN_PIECE],
+          onChange: (change: Partial<PieceDraft>) => changePiece(MAIN_PIECE, change),
           disabled: sending,
         }
       : undefined;
-
-  const changed = edit !== undefined && edit.value.trim() !== original?.trim();
+  // What a yes or no to all is about: the finished pieces he has not touched. Never a small choice.
+  const texts = batch?.filter((piece) => !piece.choices.length).length ?? 0;
+  const rest =
+    batch?.filter(
+      ({ key, choices }, index) =>
+        !choices.length && !draft.pieces[key]?.out && total?.states[index] !== "edited",
+    ).length ?? 0;
+  // Small choices with the same options can be settled in one click, and one changed after.
+  const sameChoices =
+    batch && !approvable && new Set(batch.map((piece) => piece.choices.join("\n"))).size === 1
+      ? batch[0]!.choices
+      : null;
+  const comments = draft.notes.filter((note) => note.text.trim()).length;
+  const sendLabel = () => {
+    if (total) {
+      const { yes, edited, out, picked } = total.counts;
+      if (all === "no") return gt`Send: no to all`;
+      const said = [
+        yes > 0 && gt`${{ n: yes }} yes`,
+        edited > 0 && gt`${{ n: edited }} with my wording`,
+        picked > 0 && gt`${{ n: picked }} answered`,
+        out > 0 && gt`${{ n: out }} left out`,
+      ].filter(Boolean);
+      return said.length ? gt`Send: ${{ what: said.join(", ") }}` : gt`Send`;
+    }
+    if (answer.again && !answer.needsWords) return gt`Send changes, then show me again`;
+    if (answer.hasRewrite) return gt`Send with my wording`;
+    if (answer.onlyRemarks) return gt`Send comments, no yes yet`;
+    if (!choice || answer.needsWords) return gt`Send`;
+    const label = choiceLabel(choice);
+    return comments === 0
+      ? gt`Send “${{ choice: label }}”`
+      : comments === 1
+        ? gt`Send “${{ choice: label }}” and 1 comment`
+        : gt`Send “${{ choice: label }}” and ${{ n: comments }} comments`;
+  };
 
   return (
     <article
@@ -587,50 +678,67 @@ export function DecisionCard({
       <Commentable
         className="grid gap-x-6 gap-y-5 px-5 pb-5 @2xl:grid-cols-[minmax(0,1fr)_17rem]"
         disabled={!answerable || sending}
-        onQuote={({ quote }) => {
+        onQuote={({ quote, about }) => {
           write({
             notes: [
               ...draft.notes,
-              { id: newMessageId(), groupKey: entry.groupKey, about: "", quote, text: "" },
+              { id: newMessageId(), groupKey: entry.groupKey, about, quote, text: "" },
             ],
           });
         }}
       >
         <div className={`min-w-0 space-y-5 ${answerable ? "" : "@2xl:col-span-2"}`}>
-          {!hasMaterial && !errand && (
-            <>
-              {summary && (
-                <div className="max-w-prose text-base leading-relaxed">
-                  <FounderMarkdown
-                    text={summary}
-                    project={space.project}
-                    documentPath={decision.path}
-                    onDigest={handleDigest}
-                  />
-                </div>
-              )}
-              {answerable && !outdated && /godkend|approve/i.test(decision.title) && (
-                <div className="flex flex-wrap items-center justify-between gap-3 border-l-2 border-warning pl-3">
-                  <p className="min-w-0 flex-1">
-                    <T>What you are asked to approve is not attached here.</T>
-                  </p>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => {
-                      write({
-                        choice: "",
-                        comment: gt`Show me the exact text here on the board before I answer.`,
-                      });
-                      composerRef.current?.focus();
-                    }}
-                  >
-                    <T>Ask to see it</T>
-                  </Button>
-                </div>
-              )}
-            </>
+          {!errand && summary && (
+            <div className={`max-w-prose leading-relaxed ${hasMaterial ? "" : "text-base"}`}>
+              <FounderMarkdown
+                text={summary}
+                project={space.project}
+                documentPath={decision.path}
+                onDigest={handleDigest}
+              />
+            </div>
           )}
+          {decision.doubt && (
+            <p className="max-w-prose">
+              <span className="font-medium text-warning">
+                <T>The agent is unsure:</T>
+              </span>{" "}
+              {decision.doubt}
+            </p>
+          )}
+          {!decision.legacy && decision.why && (
+            <Why
+              text={decision.why}
+              open={whyOpen}
+              onOpen={onWhy}
+              space={space}
+              documentPath={decision.path}
+            />
+          )}
+          {!hasMaterial &&
+            !errand &&
+            answerable &&
+            !outdated &&
+            /godkend|approve/i.test(decision.title) && (
+              <div className="flex flex-wrap items-center justify-between gap-3 border-l-2 border-warning pl-3">
+                <p className="min-w-0 flex-1">
+                  <T>What you are asked to approve is not attached here.</T>
+                </p>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    write({
+                      choice: "",
+                      comment: gt`Show me the exact text here on the board before I answer.`,
+                    });
+                    composerRef.current?.focus();
+                  }}
+                >
+                  <T>Ask to see it</T>
+                </Button>
+              </div>
+            )}
 
           {errand && (
             <div className="max-w-prose space-y-4">
@@ -658,42 +766,32 @@ export function DecisionCard({
             </p>
           )}
 
-          {perAsk ? (
-            decision.asks.map((ask) => {
-              const found = ask.copy
-                ? space.files?.copySections[`${ask.copy.path}#${ask.copy.heading}`]
-                : undefined;
-              return (
-                <section key={ask.key} className="space-y-3">
-                  <h3 className="font-semibold leading-snug">
-                    {plainDisplayText(ask.text || ask.key)}
-                  </h3>
-                  <DecisionArtifactPreview
-                    artifact={
-                      ask.artifact ??
-                      detectLegacyArtifact(
-                        {
-                          artifact: null,
-                          title: `${decision.title} ${ask.key}`,
-                          copies: ask.copy ? [ask.copy] : [],
-                          images: ask.images ?? [],
-                          raw: decision.raw,
-                        },
-                        entry.companyName,
-                        found?.text ? [found.text] : [],
-                      )
-                    }
-                    companyName={entry.companyName}
-                    project={space.project}
-                    copyText={found?.text ?? null}
-                    copyUnavailable={Boolean(ask.copy) && !found?.text}
-                    images={ask.images ?? []}
-                    previewUrl={null}
-                    onDigest={handleDigest}
-                  />
-                </section>
-              );
-            })
+          {batch ? (
+            <>
+              {texts > 2 && (
+                <BatchTiles
+                  pieces={batch}
+                  states={total?.states ?? []}
+                  space={space}
+                  onOpen={(key) =>
+                    document
+                      .getElementById(`piece:${decision.id}:${key}`)
+                      ?.scrollIntoView({ block: "start", behavior: "smooth" })
+                  }
+                />
+              )}
+              <BatchPieces
+                decisionId={decision.id}
+                pieces={batch}
+                states={total?.states ?? []}
+                drafts={draft.pieces}
+                companyName={entry.companyName}
+                space={space}
+                disabled={sending || !answerable || outdated}
+                onPiece={changePiece}
+                onDigest={handleDigest}
+              />
+            </>
           ) : copies.length > 1 ? (
             copies.map(({ ref, found }, index) => (
               <DecisionArtifactPreview
@@ -710,17 +808,59 @@ export function DecisionCard({
             ))
           ) : hasMaterial &&
             (artifact || copies.length || decision.images.length || decision.preview) ? (
-            <DecisionArtifactPreview
-              artifact={artifact}
-              companyName={entry.companyName}
-              project={space.project}
-              copyText={copies[0]?.found?.text ?? null}
-              copyUnavailable={missingCopy}
-              images={decision.images}
-              previewUrl={decision.preview}
-              edit={edit}
-              onDigest={handleDigest}
-            />
+            <div className="space-y-1.5">
+              {edit && (
+                <div className="flex min-h-7 items-center justify-between gap-2 text-xs text-muted-foreground">
+                  {answer.hasRewrite || kept ? (
+                    <>
+                      <span className="flex items-center gap-1.5 text-foreground">
+                        <PencilIcon className="size-3.5 text-success" aria-hidden />
+                        <T>Changed by you</T>
+                      </span>
+                      <Button
+                        size="xs"
+                        variant="ghost-muted"
+                        disabled={sending}
+                        onClick={() => write({ pieces: {} })}
+                      >
+                        <Undo2Icon />
+                        <T>Undo my changes</T>
+                      </Button>
+                    </>
+                  ) : (
+                    <>
+                      <span>
+                        <T>Click in the text to change it.</T>
+                      </span>
+                      <Button
+                        size="xs"
+                        variant="ghost-muted"
+                        disabled={sending}
+                        onClick={() =>
+                          startEditing(mainEditor, original!.body, (body) =>
+                            changePiece(MAIN_PIECE, { body }),
+                          )
+                        }
+                      >
+                        <PencilIcon />
+                        <T>Edit</T>
+                      </Button>
+                    </>
+                  )}
+                </div>
+              )}
+              <DecisionArtifactPreview
+                artifact={artifact}
+                companyName={entry.companyName}
+                project={space.project}
+                copyText={copies[0]?.found?.text ?? null}
+                copyUnavailable={missingCopy}
+                images={decision.images}
+                previewUrl={decision.preview}
+                edit={edit}
+                onDigest={handleDigest}
+              />
+            </div>
           ) : null}
 
           {decision.commit && (
@@ -776,60 +916,79 @@ export function DecisionCard({
                     {artifact.platforms.map((p) => PLATFORM_NAME[p]).join(gt` and `)}
                   </p>
                 )}
-                <div className="flex flex-wrap gap-2 @2xl:flex-col">
-                  {choices.map((option) => {
-                    const selected = choice === option;
-                    return (
+                {choices.length > 0 && (
+                  <div className="flex flex-wrap gap-2 @2xl:flex-col">
+                    {choices.map((option) => {
+                      const selected = choice === option;
+                      return (
+                        <Button
+                          key={option}
+                          size="multiline"
+                          variant={selected ? "default" : "outline"}
+                          aria-pressed={selected}
+                          disabled={blocked(option)}
+                          className="@2xl:w-full @2xl:justify-start"
+                          onClick={() => choose(option)}
+                        >
+                          <span className="min-w-0 flex-1 text-left">
+                            {batch && option === YES_TO_ALL
+                              ? rest === texts
+                                ? gt`Yes to all ${{ n: texts }}`
+                                : gt`Yes to the other ${{ n: rest }}`
+                              : batch && option === NO_TO_ALL
+                                ? gt`No to all`
+                                : choiceLabel(option)}
+                            {isRecommended(option, summary) && (
+                              <span className="block text-xs font-normal text-success">
+                                <T>Recommended</T>
+                              </span>
+                            )}
+                          </span>
+                          {selected && <CheckIcon />}
+                        </Button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {sameChoices && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className={muted}>
+                      <T>All:</T>
+                    </span>
+                    {sameChoices.map((option) => (
                       <Button
                         key={option}
-                        size="multiline"
-                        variant={selected ? "default" : "outline"}
-                        aria-pressed={selected}
-                        disabled={blocked(option)}
-                        className="@2xl:w-full @2xl:justify-start"
-                        onClick={() => choose(option)}
+                        size="xs"
+                        variant="outline"
+                        onClick={() =>
+                          write({
+                            pieces: Object.fromEntries(
+                              batch!.map(({ key }) => [key, { choice: option }]),
+                            ),
+                          })
+                        }
                       >
-                        <span className="min-w-0 flex-1 text-left">
-                          {choiceLabel(option)}
-                          {isRecommended(option, summary) && (
-                            <span className="block text-xs font-normal text-success">
-                              <T>Recommended</T>
-                            </span>
-                          )}
-                        </span>
-                        {selected && <CheckIcon />}
+                        {option}
                       </Button>
-                    );
-                  })}
-                </div>
-
-                {(answer.canAskAgain || changed) && (
-                  <div className="space-y-1.5 text-xs">
-                    {edit && (
-                      <p className="text-muted-foreground">
-                        <T>Rewrite the text in the preview, or write below what should change.</T>
-                      </p>
-                    )}
-                    {answer.canAskAgain && (
-                      <label className="flex items-center gap-2">
-                        <input
-                          type="checkbox"
-                          checked={draft.showAgain}
-                          onChange={(event) => write({ showAgain: event.target.checked })}
-                        />
-                        <T>Show me again before it goes out</T>
-                      </label>
-                    )}
-                    {changed && (
-                      <button
-                        type="button"
-                        className="text-muted-foreground underline underline-offset-2 hover:text-foreground"
-                        onClick={() => write({ editedText: original })}
-                      >
-                        <T>Undo my changes to the text</T>
-                      </button>
-                    )}
+                    ))}
                   </div>
+                )}
+
+                {(total ? total.counts.edited > 0 : answer.canAskAgain) && (
+                  <label className="flex items-center gap-2 text-xs">
+                    <input
+                      type="checkbox"
+                      checked={draft.showAgain}
+                      onChange={(event) => write({ showAgain: event.target.checked })}
+                    />
+                    <T>Show me again before it goes out</T>
+                  </label>
+                )}
+                {kept && (
+                  <p className="text-xs text-warning">
+                    <T>Your changes to the text do not go with this answer.</T>
+                  </p>
                 )}
 
                 <QuoteNotes
@@ -897,17 +1056,7 @@ export function DecisionCard({
                   disabled={sendDisabled}
                 >
                   <SendIcon />
-                  <span className="truncate">
-                    {answer.again && !answer.needsWords
-                      ? gt`Send changes, then show me again`
-                      : answer.hasRewrite
-                        ? gt`Send my version`
-                        : answer.onlyRemarks
-                          ? gt`Send comments, no yes yet`
-                          : choice && !answer.needsWords
-                            ? gt`Send “${{ choice: choiceLabel(choice) }}”`
-                            : gt`Send`}
-                  </span>
+                  <span className="truncate">{sendLabel()}</span>
                 </Button>
                 {!targetThread ? (
                   <p className={muted}>
@@ -915,6 +1064,15 @@ export function DecisionCard({
                   </p>
                 ) : (
                   <SendState status={canSend ? draft.status : "readonly"} />
+                )}
+                {total?.incomplete && (
+                  <p className={muted}>
+                    {approvable && all === null && rest > 0 ? (
+                      <T>Say yes or no to the rest, then send.</T>
+                    ) : (
+                      gt`${{ n: total.counts.open }} left to answer.`
+                    )}
+                  </p>
                 )}
               </fieldset>
             </form>
@@ -927,22 +1085,6 @@ export function DecisionCard({
                     : gt`${{ n: item.holdsBack }} finished pieces of the same kind wait behind this one.`}
                 </p>
               )}
-              {hasMaterial && summary && !errand && (
-                <FounderMarkdown
-                  text={summary}
-                  project={space.project}
-                  documentPath={decision.path}
-                  className="text-xs text-muted-foreground"
-                />
-              )}
-              {decision.blocks && (
-                <p>
-                  <span className="text-muted-foreground">
-                    <T>Unlocks:</T>
-                  </span>{" "}
-                  {plainDisplayText(decision.blocks)}
-                </p>
-              )}
               {decision.ifNoAnswer && (
                 <p>
                   <span className="text-muted-foreground">
@@ -951,25 +1093,17 @@ export function DecisionCard({
                   {plainDisplayText(decision.ifNoAnswer)}
                 </p>
               )}
-              {decision.doubt && (
-                <p>
-                  <span className="font-medium text-warning">
-                    <T>The agent is unsure:</T>
-                  </span>{" "}
-                  {decision.doubt}
-                </p>
-              )}
-              <Button size="xs" variant="ghost-muted" onClick={() => onBackground(true)}>
+              <Button size="xs" variant="ghost-muted" onClick={() => setNotesOpen(true)}>
                 <FileTextIcon />
-                <T>Background</T>
+                <T>The agents' notes</T>
               </Button>
             </div>
           </div>
         )}
       </Commentable>
 
-      {backgroundOpen && (
-        <BackgroundSheet entry={entry} receipts={receipts} onClose={() => onBackground(false)} />
+      {notesOpen && (
+        <NotesSheet entry={entry} receipts={receipts} onClose={() => setNotesOpen(false)} />
       )}
     </article>
   );
