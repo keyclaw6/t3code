@@ -287,8 +287,7 @@ function operationKind(target: string): OperationKind {
   if (/GMAIL_(?:SEND|REPLY|FORWARD)/.test(target)) return "email";
   if (/\bdraft\b|GMAIL_/i.test(target)) return "draft";
   // The tool's own name says so. A sentence that mentions a website may be about a file.
-  if (/\b(?:LINKEDIN|FACEBOOK|INSTAGRAM)_[A-Z_]*(?:POST|PUBLISH|SHARE)/.test(target))
-    return "publish";
+  if (/\b(?:LINKEDIN|FACEBOOK|INSTAGRAM)_(?:CREATE|PUBLISH|SHARE)_/.test(target)) return "publish";
   if (/GOOGLE(?:DRIVE|DOCS|SHEETS|SLIDES)_|\bdrive\b/i.test(target)) return "file";
   if (/CALENDAR/i.test(target)) return "calendar";
   if (/clickup/i.test(target)) return "tracker";
@@ -534,7 +533,9 @@ export function buildPast<
       ? operationKind(row.operation.target)
       : /mail/i.test(row.type)
         ? "email"
-        : "publish";
+        : /post|publi|website/i.test(row.type)
+          ? "publish"
+          : "other";
     if (kind !== "email" && kind !== "publish") {
       countQuietly(at, kind);
       continue;

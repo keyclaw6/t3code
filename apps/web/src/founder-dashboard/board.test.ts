@@ -710,6 +710,7 @@ describe("whose turn it is, and what happened", () => {
         sent("maybe", "GMAIL_SEND_EMAIL via gmail", "uncertain"),
         sent("mail", "GMAIL_SEND_EMAIL via gmail", "verified"),
         sent("post", "LINKEDIN_CREATE_LINKED_IN_POST via linkedin", "verified"),
+        sent("gone", "LINKEDIN_DELETE_POST via linkedin", "verified"),
         sent("file", "Rename Drive file to Channel_Website-and-GTM_SUPERSEDED", "verified"),
         {
           space: home,

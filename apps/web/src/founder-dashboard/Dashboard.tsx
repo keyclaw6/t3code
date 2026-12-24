@@ -328,6 +328,10 @@ export default function Dashboard() {
   }
   // The button shows the same number once the board is closed.
   const questionCount = globalQueue.items.filter((item) => item.kind === "decision").length;
+  // A question that could not be read is not one less.
+  const counted = allSpaces.every(
+    ({ files }) => files && !files.errors.some((path) => /^decisions\b/.test(path)),
+  );
   const checkouts = JSON.stringify(
     allSpaces.map(({ groupKey, vcs = null, project: { environmentId, workspaceRoot } }) => ({
       groupKey,
@@ -340,8 +344,8 @@ export default function Dashboard() {
   useEffect(() => {
     if (!read) return;
     writeCheckouts(JSON.parse(checkouts));
-    useQuestionCount.setState({ count: questionCount });
-  }, [read, checkouts, questionCount]);
+    if (counted) useQuestionCount.setState({ count: questionCount });
+  }, [read, counted, checkouts, questionCount]);
   const desk = visit ? { ...queue, items: keepOrder(queue.items, visit) } : queue;
   const plans = mergeCompanyPlans(spaces);
   // Company is about one company, so it only exists once one is picked.
