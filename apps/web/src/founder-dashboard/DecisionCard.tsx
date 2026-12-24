@@ -370,7 +370,8 @@ export function DecisionCard({
     copies.flatMap((c) => (c.found?.text ? [c.found.text] : [])),
   );
   const batch =
-    !decision.legacy && decision.asks.length > 1
+    // Also when one piece is left: the others were answered, and it still has its own text and choices.
+    !decision.legacy && decision.asks.some((ask) => ask.key !== "main")
       ? readPieces(decision, entry.companyName, space.files?.copySections ?? {})
       : null;
   const hasMaterial =
@@ -591,9 +592,10 @@ export function DecisionCard({
   const sendLabel = () => {
     if (total) {
       const { yes, noted, edited, out, picked } = total.counts;
+      const one = texts === 1;
       const said = [
-        all === "no" && gt`no to all`,
-        yes > 0 && gt`${{ n: yes }} yes`,
+        all === "no" && (one ? gt`no` : gt`no to all`),
+        yes > 0 && (one ? gt`yes` : gt`${{ n: yes }} yes`),
         noted > 0 &&
           (total.again ? gt`${{ n: noted }} to change` : gt`${{ n: noted }} with a comment`),
         edited > 0 && gt`${{ n: edited }} with my wording`,
@@ -760,7 +762,7 @@ export function DecisionCard({
             />
           )}
           {!hasMaterial &&
-            !errand &&
+            decision.kind !== "errand" &&
             answerable &&
             !outdated &&
             /godkend|approve/i.test(decision.title) && (
@@ -1000,11 +1002,15 @@ export function DecisionCard({
                         >
                           <span className="min-w-0 flex-1 text-left">
                             {batch && option === YES_TO_ALL
-                              ? rest === texts
-                                ? gt`Yes to all ${{ n: texts }}`
-                                : gt`Yes to the other ${{ n: rest }}`
+                              ? texts === 1
+                                ? gt`Yes`
+                                : rest === texts
+                                  ? gt`Yes to all ${{ n: texts }}`
+                                  : gt`Yes to the other ${{ n: rest }}`
                               : batch && option === NO_TO_ALL
-                                ? gt`No to all`
+                                ? texts === 1
+                                  ? gt`No`
+                                  : gt`No to all`
                                 : choiceLabel(option)}
                             {isRecommended(option, summary) && (
                               <span className="block text-xs font-normal text-success">

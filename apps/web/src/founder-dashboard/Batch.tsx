@@ -347,7 +347,7 @@ export function BatchPieces({
                   <T>Edit</T>
                 </Button>
               )}
-              {!piece.choices.length && (
+              {!piece.choices.length && pieces.length > 1 && (
                 <Button
                   size="xs"
                   variant={draft?.out ? "outline" : "ghost-muted"}
