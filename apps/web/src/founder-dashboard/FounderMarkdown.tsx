@@ -65,7 +65,7 @@ function resolveDocumentImagePath(
 function safeUrlTransform(url: string): string {
   const trimmed = url.trim();
   if (!trimmed) return "";
-  if (/^(?:https?:|mailto:|tel:|#)/i.test(trimmed)) return trimmed;
+  if (/^(?:https?:|mailto:|#)/i.test(trimmed)) return trimmed;
   if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) return "";
   return trimmed;
 }
