@@ -159,7 +159,7 @@ export function parseBlockers(markdown: string | null | undefined): Blocker[] | 
         : /\b(?:you|your|yours|dig|dit|din|dine)\b/i.test(unblocks ?? "")
           ? "you"
           : "agents",
-      question: /decisions\/([\w-]+)\.md/.exec(text)?.[1] ?? null,
+      question: /decisions\/([\w.-]+)\.md/.exec(text)?.[1] ?? null,
     });
   }
   return blockers;
@@ -360,7 +360,7 @@ export function parseHappened(contents: string): HappenedLine[] {
 }
 
 /** `result`: a plain line an agent wrote for him. `finished`: a bare agent run, named by its thread. */
-export type PastKind = "decided" | "out" | "result" | "finished" | "said";
+export type PastKind = "decided" | "out" | "result" | "finished" | "said" | "checked";
 
 export interface PastEntry<TSpace, TThread> {
   readonly key: string;
@@ -483,6 +483,22 @@ export function buildPast<
 
   for (const entry of input.decisions) {
     const { decision } = entry;
+    const checked = Date.parse(`${decision.turnedOut?.at}T12:00:00`);
+    if (decision.turnedOut && Number.isFinite(checked)) {
+      entries.push({
+        key: `checked:${entry.groupKey}:${decision.id}`,
+        kind: "checked",
+        at: checked,
+        groupKey: entry.groupKey,
+        companyName: entry.companyName,
+        title: plainDisplayText(decision.title),
+        note: plainDisplayText(decision.turnedOut.text),
+        outcome: null,
+        space: entry.space,
+        thread: entry.thread as EnvironmentThreadShell | undefined,
+        decision: entry as unknown as MergedDecisionEntry<never>,
+      });
+    }
     const board = parseBoardMembers(entry.authority);
     const isBoard = (name: string) =>
       board.length === 0 || board.some((member) => member.toLowerCase() === name.toLowerCase());
@@ -707,9 +723,11 @@ export interface PieceDraft {
   readonly body?: string | undefined;
   /** Mail and page fields he changed, by name. An emptied one is dropped. */
   readonly headers?: Readonly<Record<string, string>> | undefined;
+  /** His yes or no to this piece alone, whatever he says to the others. */
+  readonly yes?: boolean | undefined;
   readonly out?: boolean | undefined;
   readonly choice?: string | undefined;
-  /** Why he leaves it out. */
+  /** What he says about this piece, or why he says no to it. */
   readonly words?: string | undefined;
 }
 
@@ -749,7 +767,13 @@ export function isStarted(draft: AnswerDraft | undefined): boolean {
       draft.comment.trim() ||
       draft.notes.length ||
       Object.values(draft.pieces).some(
-        (piece) => piece.out || piece.choice || piece.body !== undefined || piece.headers,
+        (piece) =>
+          piece.yes ||
+          piece.out ||
+          piece.choice ||
+          piece.words?.trim() ||
+          piece.body !== undefined ||
+          piece.headers,
       )),
   );
 }
@@ -884,7 +908,9 @@ export interface Piece {
 const OWN_WORDS = "yes, with my wording. Use exactly this text" as const;
 const OWN_WORDS_AGAIN =
   "use my wording below, and show me the finished version before it goes out" as const;
+const OWN_WORDS_NOTED = "yes, with my wording and my comment below. Use this text" as const;
 const NOTED = "yes, with this comment" as const;
+const NOTED_TWICE = "yes, with this comment and the one below" as const;
 const NOTED_AGAIN = "change it as I say here, and show it to me again before it goes out" as const;
 const HELD = "no yes yet. Change it as my comment below says, and show it to me again" as const;
 
@@ -892,110 +918,132 @@ export type PieceState =
   | "open"
   | "empty"
   | "yes"
-  /** A yes with something he wrote about words in it. */
+  /** A yes once what he wrote about it is done. */
   | "noted"
+  /** What he wrote about it comes first. He sees it again before it goes out. */
+  | "back"
   | "edited"
-  | "out"
   | "no"
   | "picked";
 
-/** Where one piece stands, given his yes or no to all the finished ones. */
+/** Where one piece stands, given his yes or no to all the others. */
 function pieceState(
   piece: Piece,
   draft: PieceDraft | undefined,
   all: "yes" | "no" | null,
-  noted: boolean,
+  remarked: boolean,
 ): PieceState {
   // A small choice has its own answer. No yes or no to all speaks for it.
   if (piece.choices.length) {
     return draft?.choice && piece.choices.includes(draft.choice) ? "picked" : "open";
   }
-  if (all === "no") return "no";
-  if (draft?.out) return "out";
+  if (draft?.out) return "no";
   if (emptied(piece.original, draft)) return "empty";
   if (rewritten(piece.original, draft) !== null) return "edited";
-  return all === "yes" ? (noted ? "noted" : "yes") : "open";
+  if (remarked) return draft?.yes ? "noted" : "back";
+  if (draft?.yes) return "yes";
+  return all ?? "open";
 }
 
 /**
- * One answer to all the pieces at once: his yes covers every piece he has not changed or left out.
- * The message has a line for each, so an agent never has to work out what a yes covered.
+ * One answer to a whole campaign. Each piece can have its own yes, change, comment or no, and his yes or
+ * no to all covers the pieces that have none. The message has a line for each, so an agent never has to
+ * work out what a yes covered.
  */
 export function readBatch(draft: AnswerDraft, pieces: readonly Piece[], all: "yes" | "no" | null) {
   const remarks = remarksOf(draft);
-  const about = (key: string) => remarks.filter((note) => note.piece === key);
   const comment = draft.comment.trim();
-  const first = pieces.map((piece) =>
-    pieceState(piece, draft.pieces[piece.key], all, about(piece.key).length > 0),
-  );
+  const finished = pieces.filter((piece) => !piece.choices.length);
+  const read = pieces.map((piece) => {
+    const mine = draft.pieces[piece.key];
+    const words = mine?.words?.trim();
+    const notes = [
+      ...(words ? [`“${words}”`] : []),
+      ...remarks.filter((note) => note.piece === piece.key).map(remark),
+    ];
+    // With one piece left, a yes or no to all is the one to that piece.
+    const own =
+      finished.length === 1 && all !== null && !piece.choices.length
+        ? { ...mine, yes: all === "yes", out: all === "no" }
+        : mine;
+    return { piece, own, notes, state: pieceState(piece, own, all, notes.length > 0) };
+  });
+  // A piece he only wants changed says so itself. This is about a comment on all of them.
   const canAskAgain =
-    first.some((state) => state === "edited" || state === "noted") ||
-    (comment !== "" && first.includes("yes"));
+    comment !== "" && read.some(({ state }) => ["yes", "noted", "edited"].includes(state));
   const again = canAskAgain && draft.showAgain;
-  // His comment is about all of them, so none is approved until he has seen what it changes.
-  const states = first.map((state) => (again && comment && state === "yes" ? "noted" : state));
+  const parts = read.map((part) => ({
+    ...part,
+    // His comment is about all of them, so none is approved until he has seen what it changes.
+    state:
+      again && (part.state === "yes" || part.state === "noted") ? ("back" as const) : part.state,
+    /** A text he changed himself goes out as he left it, unless he also asks for something. */
+    again: again || ((part.notes.length > 0 || comment !== "") && !part.own?.yes),
+  }));
+  const states = parts.map((part) => part.state);
   const count = (...wanted: PieceState[]) => states.filter((s) => wanted.includes(s)).length;
   const counts = {
     yes: count("yes"),
     noted: count("noted"),
+    back: count("back"),
     edited: count("edited"),
-    out: count("out"),
+    no: count("no"),
     picked: count("picked"),
     open: count("open", "empty"),
   };
-  const touched = all !== null || counts.edited + counts.out + counts.picked + count("empty") > 0;
-  const lines = pieces.map((piece, index) => {
-    const mine = draft.pieces[piece.key];
-    const why = mine?.out && mine.words?.trim() ? `. “${mine.words.trim()}”` : "";
-    const notes = about(piece.key).map((note) => `. ${remark(note)}`);
+  const touched = states.some((state) => state !== "open");
+  const lines = parts.map(({ piece, own, notes, state, again }) => {
     const says = (): string => {
-      switch (states[index]!) {
+      switch (state) {
         case "yes":
           // Each line stands on its own for the agent who does that piece.
           return comment ? "yes, with my comment below" : "yes, unchanged";
         case "noted":
-          return !again ? NOTED : notes.length ? NOTED_AGAIN : HELD;
+          return comment ? NOTED_TWICE : NOTED;
+        case "back":
+          return notes.length ? NOTED_AGAIN : HELD;
         case "no":
-          return `no${why}`;
-        case "out":
-          return `left out${why}`;
+          return "no";
         case "picked":
-          return choiceLabel(mine!.choice!);
+          return choiceLabel(own!.choice!);
         case "edited":
           // The text itself follows, after anything he said about it.
-          return again ? OWN_WORDS_AGAIN : OWN_WORDS;
+          return again ? OWN_WORDS_AGAIN : comment ? OWN_WORDS_NOTED : OWN_WORDS;
         default:
           return "not answered yet";
       }
     };
-    const text = states[index] === "edited" ? `:\n\n${rewritten(piece.original, mine)}\n` : "";
-    return `- ${piece.key}: ${says()}${notes.join("")}${text}`;
+    const text = state === "edited" ? `:\n\n${rewritten(piece.original, own)}\n` : "";
+    return `- ${piece.key}: ${[says(), ...notes].join(". ")}${text}`;
   });
   const said = [
     counts.yes && `yes to ${counts.yes}`,
-    counts.noted && (again ? `${counts.noted} to change` : `yes to ${counts.noted} with a comment`),
+    counts.noted && `yes to ${counts.noted} with a comment`,
+    counts.back && `${counts.back} to change`,
     counts.edited && `${counts.edited} with my wording`,
-    all === "no" && `no to all ${count("no")}`,
+    counts.no && (counts.no === finished.length ? `no to all ${counts.no}` : `no to ${counts.no}`),
     counts.picked && `${counts.picked} answered`,
-    counts.out && `${counts.out} left out`,
+    counts.open && `${counts.open} not answered yet`,
   ].filter(Boolean);
   const head = `${capitalize(said.join(", "))}.`;
   const loose = remarks.filter((note) => !touched || !note.piece).map(named);
 
-  const texts = pieces.filter((piece) => !piece.choices.length).length;
   const outcome: ReviewOutcome | undefined =
-    all === "no" || (texts > 0 && counts.out === texts)
+    finished.length > 0 && counts.no === finished.length
       ? "rejected"
-      : again || counts.yes + counts.noted + counts.edited + counts.out === 0
+      : again ||
+          counts.back + counts.open > 0 ||
+          parts.some((part) => part.state === "edited" && part.again) ||
+          counts.yes + counts.noted + counts.edited === 0
         ? undefined
-        : counts.edited || counts.noted || counts.out || comment || loose.length
+        : counts.edited || counts.noted || counts.no || comment || loose.length
           ? "edited"
           : "unchanged";
   return {
     text: [
       touched ? [head, ...lines].join("\n") : "",
       comment,
-      again && comment ? "Show me what this changes before it goes out." : "",
+      again ? "Show me what this changes before it goes out." : "",
       ...loose,
     ]
       .filter(Boolean)
@@ -1006,11 +1054,13 @@ export function readBatch(draft: AnswerDraft, pieces: readonly Piece[], all: "ye
       .join(" "),
     outcome,
     states,
+    /** The pieces he sees once more before they go out. */
+    returns: parts.map((part) => part.again),
     counts,
     canAskAgain,
     again,
-    /** Something is answered and something is not, so the message would leave him a question. */
-    incomplete: touched && all !== "no" && counts.open > 0,
+    /** He has emptied a text, so there is nothing to say yes to. What is only unanswered can wait. */
+    incomplete: states.includes("empty"),
     onlyRemarks: !touched && !comment && remarks.length > 0,
   };
 }

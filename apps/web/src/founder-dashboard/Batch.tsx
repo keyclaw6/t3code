@@ -1,5 +1,12 @@
 import { T, useGT } from "gt-react";
-import { CheckIcon, ChevronDownIcon, PencilIcon, Undo2Icon, XIcon } from "lucide-react";
+import {
+  CheckIcon,
+  ChevronDownIcon,
+  MessageSquareIcon,
+  PencilIcon,
+  Undo2Icon,
+  XIcon,
+} from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Button } from "~/components/ui/button";
 import {
@@ -21,7 +28,7 @@ import {
   type ParsedDecision,
 } from "./decisions";
 import { PlatformMark } from "./needs";
-import { muted, Visual } from "./shared";
+import { muted, SpeechTextarea, Visual } from "./shared";
 
 /** One piece of a campaign, with everything needed to show it and to answer it. */
 export interface BatchPiece extends Piece {
@@ -65,7 +72,7 @@ export function readPieces(
       text,
       missing: Boolean(ask.copy) && !text,
       original: text && artifact?.type !== "web" ? originalText(artifact, text) : null,
-      // A finished text gets the board's own yes, edit and leave out. Only a small choice has options.
+      // A finished piece gets the board's own yes, edit, comment and no. Only a small choice has options.
       choices: finished ? [] : ask.replies,
     };
   });
@@ -87,13 +94,13 @@ function useStateLabel() {
       case "yes":
         return gt`Yes`;
       case "noted":
-        return gt`With your comment`;
+        return gt`Yes, and fix`;
+      case "back":
+        return gt`To change`;
       case "empty":
         return gt`The text is empty`;
       case "edited":
-        return gt`With your changes`;
-      case "out":
-        return gt`Left out`;
+        return gt`Your changes`;
       case "no":
         return gt`No`;
       case "picked":
@@ -106,11 +113,23 @@ function useStateLabel() {
 
 function StateMark({ state }: { state: PieceState }) {
   const Icon =
-    state === "edited" ? PencilIcon : state === "out" || state === "no" ? XIcon : CheckIcon;
+    state === "edited"
+      ? PencilIcon
+      : state === "back"
+        ? MessageSquareIcon
+        : state === "no"
+          ? XIcon
+          : CheckIcon;
   return state === "open" || state === "empty" ? null : (
     <Icon
       aria-hidden
-      className={`size-3.5 shrink-0 ${state === "out" || state === "no" ? "text-muted-foreground" : "text-success"}`}
+      className={`size-3.5 shrink-0 ${
+        state === "no"
+          ? "text-muted-foreground"
+          : state === "back"
+            ? "text-warning"
+            : "text-success"
+      }`}
     />
   );
 }
@@ -150,7 +169,7 @@ export function BatchTiles({
           <li
             key={piece.key}
             className={`relative min-w-0 overflow-hidden rounded-lg border border-border has-[button:hover]:border-foreground/40 ${
-              state === "out" || state === "no" ? "opacity-50" : ""
+              state === "no" ? "opacity-50" : ""
             }`}
           >
             <div
@@ -244,11 +263,153 @@ function Folded({
   );
 }
 
-/** Every piece, each with its own way to change it or leave it out. */
+/** What will happen to a piece as it stands, in one line. */
+function useConsequence() {
+  const gt = useGT();
+  return (state: PieceState, again: boolean): string | null => {
+    switch (state) {
+      case "yes":
+        return gt`Approved as it is`;
+      case "noted":
+        return gt`Approved, once they have done what you write`;
+      case "back":
+        return gt`They change it and show you again`;
+      case "edited":
+        return again ? gt`They finish it and show you again` : gt`Approved with your changes`;
+      case "empty":
+        return gt`Write what should go out, or undo`;
+      case "no":
+        return gt`Not approved`;
+      default:
+        return null;
+    }
+  };
+}
+
+/** His answer to one piece: yes, change it himself, say what is wrong, or no. */
+function PieceAnswer({
+  piece,
+  state,
+  again,
+  draft,
+  sole,
+  space,
+  ownerKey,
+  disabled,
+  onChange,
+  onEdit,
+}: {
+  piece: BatchPiece;
+  state: PieceState;
+  again: boolean;
+  draft: PieceDraft | undefined;
+  /** With one piece left, the yes and no beside it are the ones to this piece. */
+  sole: boolean;
+  space: Workspace;
+  ownerKey: string;
+  disabled: boolean;
+  onChange: (change: Partial<PieceDraft>) => void;
+  onEdit: () => void;
+}) {
+  const gt = useGT();
+  const consequence = useConsequence()(state, again);
+  const [writing, setWriting] = useState(false);
+  const changed = draft?.body !== undefined || draft?.headers !== undefined;
+  const approved = state === "yes" || state === "noted" || (state === "edited" && !again);
+  const refused = state === "no";
+  // A no to all the others is not about this one until he says so, and he may still pick it out.
+  const mine = Boolean(draft?.out);
+  const open = writing || Boolean(draft?.words) || Boolean(draft?.out);
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={piece.title}>
+        {!sole && (
+          <Button
+            size="sm"
+            variant={approved ? "default" : "outline"}
+            aria-pressed={approved}
+            disabled={disabled || piece.missing}
+            onClick={() => onChange({ yes: !draft?.yes, out: undefined })}
+          >
+            <CheckIcon />
+            <T>Yes</T>
+          </Button>
+        )}
+        {piece.original &&
+          !mine &&
+          (changed ? (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={disabled}
+              onClick={() => onChange({ body: undefined, headers: undefined })}
+            >
+              <Undo2Icon />
+              <T>Undo my changes</T>
+            </Button>
+          ) : (
+            <Button size="sm" variant="outline" disabled={disabled} onClick={onEdit}>
+              <PencilIcon />
+              <T>Edit</T>
+            </Button>
+          ))}
+        {!mine && (
+          <Button
+            size="sm"
+            variant="outline"
+            aria-expanded={open}
+            disabled={disabled}
+            onClick={() => setWriting(!writing)}
+          >
+            <MessageSquareIcon />
+            <T>Comment</T>
+          </Button>
+        )}
+        {!sole && (
+          <Button
+            size="sm"
+            variant={refused ? "default" : "outline"}
+            aria-pressed={refused}
+            disabled={disabled}
+            onClick={() => onChange({ out: !draft?.out, yes: undefined })}
+          >
+            <XIcon />
+            <T>No</T>
+          </Button>
+        )}
+        {consequence && (
+          <span
+            role="status"
+            className={`ml-1 text-xs ${state === "empty" ? "text-warning" : "text-muted-foreground"}`}
+          >
+            {consequence}
+          </span>
+        )}
+      </div>
+      {open && (
+        <SpeechTextarea
+          environmentId={space.project.environmentId}
+          projectId={space.project.id}
+          ownerKey={ownerKey}
+          label={mine ? gt`Why not?` : gt`What is wrong with it?`}
+          placeholder={mine ? gt`Why not? It teaches the agents.` : gt`What should be different?`}
+          rows={1}
+          autoFocus={writing}
+          value={draft?.words ?? ""}
+          onChange={(words) => onChange({ words })}
+          disabled={disabled}
+        />
+      )}
+    </div>
+  );
+}
+
+/** Every piece, each with its own answer. */
 export function BatchPieces({
   decisionId,
   pieces,
   states,
+  again,
   drafts,
   seen,
   companyName,
@@ -260,6 +421,8 @@ export function BatchPieces({
   decisionId: string;
   pieces: readonly BatchPiece[];
   states: readonly PieceState[];
+  /** Which of them he sees once more before they go out. */
+  again: readonly boolean[];
   drafts: Readonly<Record<string, PieceDraft>>;
   /** Each text as it was when he last answered. */
   seen: Readonly<Record<string, string>>;
@@ -269,9 +432,8 @@ export function BatchPieces({
   onPiece: (key: string, change: Partial<PieceDraft>) => void;
   onDigest: (path: string, blob: string | null) => void;
 }) {
-  const gt = useGT();
-  const stateLabel = useStateLabel();
   const [allOpen, setAllOpen] = useState(false);
+  const sole = pieces.filter((piece) => !piece.choices.length).length === 1;
   const isLong = (piece: BatchPiece) =>
     pieces.length > 3 && (piece.original?.body.length ?? 0) > FOLD_FROM;
   return (
@@ -304,76 +466,23 @@ export function BatchPieces({
               piece.choices.length ? "space-y-2 py-3.5" : "space-y-3 py-5"
             }`}
           >
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-              <h3
-                className={`min-w-0 flex-1 leading-snug ${
-                  piece.choices.length ? "font-medium" : "text-base font-semibold"
-                } ${draft?.out ? "text-muted-foreground" : ""}`}
-              >
-                {piece.title}
-                {piece.ask.when && (
-                  <span className="ml-2 text-xs font-normal whitespace-nowrap text-muted-foreground">
-                    {piece.ask.when}
-                  </span>
-                )}
-              </h3>
-              {(state === "edited" || state === "out" || state === "empty") && (
-                <span
-                  className={`flex items-center gap-1 text-xs ${state === "empty" ? "text-warning" : "text-muted-foreground"}`}
-                >
-                  <StateMark state={state} />
-                  {stateLabel(state)}
+            <h3
+              className={`leading-snug ${
+                piece.choices.length ? "font-medium" : "text-base font-semibold"
+              } ${draft?.out ? "text-muted-foreground" : ""}`}
+            >
+              {piece.title}
+              {piece.ask.when && (
+                <span className="ml-2 text-xs font-normal whitespace-nowrap text-muted-foreground">
+                  {piece.ask.when}
                 </span>
               )}
-              {!draft?.out && (draft?.body !== undefined || draft?.headers) && (
-                <Button
-                  size="xs"
-                  variant="ghost-muted"
-                  disabled={disabled}
-                  onClick={() => change({ body: undefined, headers: undefined })}
-                >
-                  <Undo2Icon />
-                  <T>Undo</T>
-                </Button>
-              )}
-              {!draft?.out && piece.original && state !== "edited" && state !== "empty" && (
-                <Button
-                  size="xs"
-                  variant="ghost-muted"
-                  disabled={disabled}
-                  onClick={() => startEditing(id, piece.original!.body, (body) => change({ body }))}
-                >
-                  <PencilIcon />
-                  <T>Edit</T>
-                </Button>
-              )}
-              {!piece.choices.length && pieces.length > 1 && (
-                <Button
-                  size="xs"
-                  variant={draft?.out ? "outline" : "ghost-muted"}
-                  disabled={disabled}
-                  onClick={() => change({ out: !draft?.out })}
-                >
-                  {draft?.out ? <Undo2Icon /> : <XIcon />}
-                  {draft?.out ? <T>Put back</T> : <T>Leave out</T>}
-                </Button>
-              )}
-            </div>
+            </h3>
 
             {piece.original && !draft?.out && state !== "edited" && (
               <SinceLast before={seen[piece.key]} after={whole(piece.original, undefined)} />
             )}
-            {draft?.out ? (
-              <input
-                type="text"
-                value={draft.words ?? ""}
-                disabled={disabled}
-                aria-label={gt`Why leave it out?`}
-                placeholder={gt`Why? (optional, it teaches the agents)`}
-                className="h-8 w-full rounded-md border border-input bg-background px-2.5"
-                onChange={(event) => change({ words: event.target.value })}
-              />
-            ) : piece.choices.length ? (
+            {piece.choices.length ? (
               <div className="flex flex-wrap gap-1.5" role="group" aria-label={piece.title}>
                 {piece.choices.map((option) => (
                   <Button
@@ -396,7 +505,7 @@ export function BatchPieces({
                 ))}
               </div>
             ) : (
-              (piece.artifact || piece.ask.copy || (piece.ask.images?.length ?? 0) > 0) && (
+              !draft?.out && (
                 <Folded long={isLong(piece)} all={allOpen}>
                   <DecisionArtifactPreview
                     artifact={piece.artifact}
@@ -414,13 +523,27 @@ export function BatchPieces({
                 </Folded>
               )
             )}
+            {!piece.choices.length && (
+              <PieceAnswer
+                piece={piece}
+                state={state}
+                again={again[index] ?? false}
+                draft={draft}
+                sole={sole}
+                space={space}
+                ownerKey={`piece:${decisionId}:${piece.key}`}
+                disabled={disabled}
+                onChange={change}
+                onEdit={() => startEditing(id, piece.original!.body, (body) => change({ body }))}
+              />
+            )}
           </section>
         );
       })}
       {pieces.some((piece) => piece.missing) && (
         <p className={`${muted} pt-4`}>
           <T>
-            One text could not be read. Leave it out, or wait until the agents have repaired it.
+            One text could not be read. Say no to it, or wait until the agents have repaired it.
           </T>
         </p>
       )}

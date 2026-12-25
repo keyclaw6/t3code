@@ -101,8 +101,10 @@ How he answers:
 - Every text can be changed where it stands (`Editable` in `DecisionArtifact.tsx`), also a mail's To, Cc
   and Subject. The message carries the whole text as he left it, a mail's fields included, so no agent
   has to apply a change.
-- A question with several `items` is one answer (`readBatch` in `board.ts`): a yes or no to all, with
-  single pieces changed or left out, sent as one message with a line for each piece.
+- A question with several `items` is one answer (`readBatch` in `board.ts`). Each piece has its own Yes,
+  Edit, Comment and No (`PieceAnswer` in `Batch.tsx`), and a yes or no to all covers the pieces without
+  one. A comment alone sends the piece back to him changed; with a yes it goes out once that is done. What
+  he has not come to stays open. All of it is one message with a line for each piece.
 - Choosing never sends. Send says what will be sent. His changes to a text go with every answer but a
   no, and only a yes or a change makes them approved.
 - What he has begun is kept on the device until it is sent (`readDrafts` in `local.ts`). When a text he
@@ -121,6 +123,8 @@ Pictures, so he sees the state instead of reading about it:
 - The sentence above a drawing is its headline. What a section says besides its drawings stands under them,
   and Company ends with the whole plan, so nothing an agent wrote is lost.
 - A result in `board/happened.md` may carry a small picture, and the question whose answer led to it.
+- What a decision was `expected` to lead to stands beside the question, and comes back with what happened
+  (`turnedOut`) on the day the agents looked: on **Overview** for 14 days, and under **Past**.
 
 What agents write is checked where they write it: the core's `tools/board.py` reads the files as this
 board does, and each project's check runs it. A change to what the board reads changes that tool too.
@@ -133,7 +137,8 @@ Rules worth keeping:
   where the plan names him and links the question, after 14 where only the question's `blocks` says so,
   never while agents hold a newer unsent version or a timer runs. These come before everything but what
   is due by tomorrow: a panel on Overview, a group in Needs you, a strip on the question, and their
-  number in red on the sidebar button. Keep it rare, or he learns to look past it.
+  number in red on the sidebar button. Keep it rare, or he learns to look past it. The core's
+  `tools/board.py --due` has the same rule, for the one message the lead sends about each (`told`).
 - What to begin with (`buildAttentionQueue`): a date within seven days, then an agent that has stopped,
   then the company's own ranking, then other dates, then age. Only a long list needs a beginning.
 - The reason is the question's `## Why`. Evidence, numbers and the raw record are the agents' notes.

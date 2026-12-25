@@ -8,6 +8,7 @@ import {
   SendIcon,
   UserCheckIcon,
   BotIcon,
+  TargetIcon,
 } from "lucide-react";
 import { Fragment, useState } from "react";
 import { Badge } from "~/components/ui/badge";
@@ -20,6 +21,7 @@ import {
   detectLegacyArtifact,
   isOpenDecision,
   parseBoardMembers,
+  type TurnedOut,
 } from "./decisions";
 import { CommentButton } from "./Feedback";
 import { images } from "./records";
@@ -141,6 +143,24 @@ function EntryDetail({ entry }: { entry: Entry }) {
   );
 }
 
+export function useResultLabel() {
+  const gt = useGT();
+  return (result: TurnedOut["result"]): string =>
+    result === "better"
+      ? gt`Better than expected`
+      : result === "worse"
+        ? gt`Worse than expected`
+        : gt`As expected`;
+}
+
+/** "10 Jan", from the day the agents wrote. */
+export function expectedDay(day: string): string {
+  return new Date(`${day}T12:00:00`).toLocaleDateString(undefined, {
+    day: "numeric",
+    month: "short",
+  });
+}
+
 /** What became of something he sent: the conversation it went to tells. */
 function useTrail() {
   const gt = useGT();
@@ -158,6 +178,10 @@ function EntryRow({ entry, showCompany }: { entry: Entry; showCompany: boolean }
   const gt = useGT();
   const trail = useTrail();
   const [open, setOpen] = useState(false);
+  const resultLabel = useResultLabel();
+  const { expected = null, turnedOut = null } =
+    (entry.decision as MergedDecisionEntry<Workspace> | undefined)?.decision ?? {};
+  const checked = entry.kind === "checked" ? turnedOut : null;
   const [Icon, tint] =
     entry.kind === "decided"
       ? [UserCheckIcon, "text-foreground"]
@@ -165,9 +189,11 @@ function EntryRow({ entry, showCompany }: { entry: Entry; showCompany: boolean }
         ? [SendIcon, "text-info"]
         : entry.kind === "said"
           ? [MessageSquareIcon, "text-foreground"]
-          : entry.kind === "result"
-            ? [CheckIcon, "text-success"]
-            : [BotIcon, "text-muted-foreground"];
+          : entry.kind === "checked"
+            ? [TargetIcon, checked?.result === "worse" ? "text-warning" : "text-success"]
+            : entry.kind === "result"
+              ? [CheckIcon, "text-success"]
+              : [BotIcon, "text-muted-foreground"];
   const outcome =
     entry.outcome === "unchanged"
       ? gt`You said yes`
@@ -183,7 +209,9 @@ function EntryRow({ entry, showCompany }: { entry: Entry; showCompany: boolean }
                 : gt`Published`
               : entry.kind === "said"
                 ? gt`You commented`
-                : null;
+                : checked
+                  ? resultLabel(checked.result)
+                  : null;
   return (
     <li data-company={entry.groupKey} data-about={entry.title}>
       <div className="flex items-start gap-3">
@@ -209,6 +237,13 @@ function EntryRow({ entry, showCompany }: { entry: Entry; showCompany: boolean }
                 )}
               </span>
             )}
+            {expected && (checked || (entry.kind === "decided" && !turnedOut)) && (
+              <span className="mt-0.5 block text-xs text-muted-foreground">
+                {expected.by && !checked
+                  ? gt`Expected by ${{ day: expectedDay(expected.by) }}: ${{ what: expected.what }}`
+                  : gt`Expected: ${{ what: expected.what }}`}
+              </span>
+            )}
             {entry.cameOf?.map((line) => (
               <span key={line.what} className="mt-0.5 flex items-start gap-1.5 text-xs">
                 <CheckIcon className="mt-0.5 size-3 shrink-0 text-success" aria-hidden />
@@ -218,7 +253,8 @@ function EntryRow({ entry, showCompany }: { entry: Entry; showCompany: boolean }
           </span>
           <span className="shrink-0 text-xs leading-5 tabular-nums text-muted-foreground">
             {entry.kind === "result" && entry.note && `${entry.note} · `}
-            {clockTime(entry.at)}
+            {/* The agents write the day of a result, not the hour. */}
+            {!checked && clockTime(entry.at)}
           </span>
           <ChevronRightIcon
             className={`mt-0.5 size-4 shrink-0 text-muted-foreground transition-transform ${open ? "rotate-90" : ""}`}
@@ -304,6 +340,7 @@ export function Past({
   const wanted = (entry: Entry) =>
     ((filter === "all" && !entry.counted) ||
       (filter === "you" && (entry.kind === "decided" || entry.kind === "said")) ||
+      (filter === "result" && entry.kind === "checked") ||
       filter === entry.kind) &&
     (!query ||
       `${entry.title} ${entry.note ?? ""} ${entry.companyName}`.toLowerCase().includes(query));

@@ -95,6 +95,7 @@ const DraftsSchema = Schema.Record(
       Schema.Struct({
         body: Schema.optional(Schema.String),
         headers: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+        yes: Schema.optional(Schema.Boolean),
         out: Schema.optional(Schema.Boolean),
         words: Schema.optional(Schema.String),
         choice: Schema.optional(Schema.String),

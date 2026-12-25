@@ -5,6 +5,7 @@ import {
   ChevronDownIcon,
   ExternalLinkIcon,
   OctagonPauseIcon,
+  TargetIcon,
 } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Badge } from "~/components/ui/badge";
@@ -38,6 +39,7 @@ import {
   usePieces,
   useReasonLabel,
 } from "./needs";
+import { useResultLabel } from "./Past";
 import { MoverBadge, PictureView } from "./Pictures";
 import { parseAuthority } from "./records";
 import {
@@ -319,6 +321,82 @@ function StartHere({
         </div>
       )}
     </section>
+  );
+}
+
+/** How long a result stays on the front page. After that it is found under Past. */
+const RESULT_DAYS = 14;
+const RESULTS_SHOWN = 3;
+
+/** What his earlier decisions led to, on the day it should show. Absent when none has come due. */
+function TurnedOut({
+  past,
+  showCompany,
+  now,
+  onPast,
+}: {
+  past: readonly PastDay<Workspace, Thread>[];
+  showCompany: boolean;
+  now: number;
+  onPast: () => void;
+}) {
+  const gt = useGT();
+  const resultLabel = useResultLabel();
+  const dayLabel = useDayLabel(now);
+  const checked = past
+    .flatMap((day) => day.entries)
+    .filter((entry) => entry.kind === "checked" && dayOffset(entry.at, now) > -RESULT_DAYS);
+  if (checked.length === 0) return null;
+  return (
+    <Section
+      title={gt`Did it turn out as expected?`}
+      aside={
+        checked.length > RESULTS_SHOWN && (
+          <Button size="xs" variant="ghost-muted" onClick={onPast}>
+            <T>See everything</T>
+            <ArrowRightIcon />
+          </Button>
+        )
+      }
+    >
+      <ul className="divide-y divide-border rounded-xl border border-border bg-card">
+        {checked.slice(0, RESULTS_SHOWN).map((entry) => {
+          const { expected, turnedOut } = entry.decision!.decision;
+          const worse = turnedOut!.result === "worse";
+          return (
+            <li
+              key={entry.key}
+              className="space-y-1.5 px-4 py-3"
+              data-company={entry.groupKey}
+              data-about={entry.title}
+            >
+              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                <span className="text-base leading-snug font-semibold">{entry.title}</span>
+                <span className="flex-1 text-xs text-muted-foreground">
+                  {[showCompany && entry.companyName, dayLabel(entry.at)]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </span>
+                <Badge variant={worse ? "warning" : "success"}>
+                  <TargetIcon aria-hidden />
+                  {resultLabel(turnedOut!.result)}
+                </Badge>
+              </div>
+              <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5">
+                <dt className="text-muted-foreground">
+                  <T>Expected</T>
+                </dt>
+                <dd className="text-muted-foreground">{expected?.what}</dd>
+                <dt>
+                  <T>Happened</T>
+                </dt>
+                <dd>{entry.note}</dd>
+              </dl>
+            </li>
+          );
+        })}
+      </ul>
+    </Section>
   );
 }
 
@@ -872,6 +950,7 @@ export function Overview({
         onOpen={onOpenItem}
       />
       {!stoppedLeads && standstills}
+      <TurnedOut past={past} showCompany={!focused} now={now} onPast={onPast} />
 
       {plan ? (
         <CompanyOverview

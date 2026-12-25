@@ -89,6 +89,19 @@ export interface DecisionDraftSummary {
   readonly text: string;
 }
 
+export interface Expected {
+  readonly what: string;
+  /** YYYY-MM-DD. Absent until he has answered. */
+  readonly by: string | null;
+}
+
+/** What became of a decision, on the day its result should show. */
+export interface TurnedOut {
+  readonly at: string;
+  readonly result: "as expected" | "better" | "worse";
+  readonly text: string;
+}
+
 export interface ParsedDecision {
   readonly path: string;
   readonly id: string;
@@ -115,6 +128,9 @@ export interface ParsedDecision {
   readonly dueBy: string | null;
   readonly blocks: string | null;
   readonly ifNoAnswer: string | null;
+  /** What his answer should lead to, and the day to look at it. */
+  readonly expected: Expected | null;
+  readonly turnedOut: TurnedOut | null;
   readonly priority: number | null;
   readonly artifact: DecisionArtifact | null;
   readonly reviews: readonly DecisionReview[];
@@ -352,6 +368,14 @@ const JsonDecisionMetaSchema = Schema.Struct({
   dueBy: optionalText,
   blocks: optionalText,
   ifNoAnswer: optionalText,
+  expected: Schema.optional(Schema.Struct({ what: nonEmpty, by: optionalText })),
+  turnedOut: Schema.optional(
+    Schema.Struct({
+      at: nonEmpty,
+      result: Schema.Literals(["as expected", "better", "worse"]),
+      text: nonEmpty,
+    }),
+  ),
   priority: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
   artifact: Schema.optional(JsonArtifactSchema),
   reviews: Schema.optional(Schema.Array(JsonReviewSchema)),
@@ -1001,6 +1025,8 @@ function parseV2Decision(
     dueBy: meta.dueBy && Number.isFinite(parseStrictInstant(meta.dueBy)) ? meta.dueBy : null,
     blocks: meta.blocks ?? null,
     ifNoAnswer: meta.ifNoAnswer ?? null,
+    expected: meta.expected ? { what: meta.expected.what, by: meta.expected.by ?? null } : null,
+    turnedOut: meta.turnedOut ?? null,
     priority: meta.priority ?? null,
     artifact: meta.artifact ?? null,
     reviews: validReviews,
@@ -1280,6 +1306,8 @@ function parseLegacyDecision(path: string, id: string, raw: string): ParsedDecis
     dueBy: null,
     blocks: null,
     ifNoAnswer: null,
+    expected: null,
+    turnedOut: null,
     priority: null,
     artifact: null,
     reviews: [],
@@ -1336,6 +1364,8 @@ export function parseDecisionFile(path: string, contents: string): ParsedDecisio
       dueBy: null,
       blocks: null,
       ifNoAnswer: null,
+      expected: null,
+      turnedOut: null,
       priority: null,
       artifact: null,
       reviews: [],

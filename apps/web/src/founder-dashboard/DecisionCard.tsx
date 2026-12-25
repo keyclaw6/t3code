@@ -60,6 +60,7 @@ import {
 import { ActingAs, Commentable, CommentButton, initialActor, QuoteNotes } from "./Feedback";
 import { readSeenTexts, recordSaid, recordSeenTexts, saveActor } from "./local";
 import { ItemMark, StillDays, useReasonLabel, waitingSince } from "./needs";
+import { expectedDay } from "./Past";
 import { resolveReplyRoute, type AttentionItem, type MergedDecisionEntry } from "./scope";
 import {
   CommitDiffPreview,
@@ -431,15 +432,22 @@ export function DecisionCard({
   const choice = choices.includes(draft.choice) && !blocked(draft.choice) ? draft.choice : "";
   const chosen = choice ? kindOf(choice) : null;
   const answer = readAnswer({ ...draft, choice }, chosen, original);
-  const all = chosen === "yes" || chosen === "no" ? chosen : null;
+  // What a yes or no to all is about: the finished pieces that have no answer of their own.
+  const texts = batch?.filter((piece) => !piece.choices.length).length ?? 0;
+  const rest = batch
+    ? readBatch({ ...draft, choice: "" }, batch, null).states.filter(
+        (state, index) => state === "open" && !batch[index]!.choices.length,
+      ).length
+    : 0;
+  const all = (chosen === "yes" || chosen === "no") && (rest > 0 || texts === 1) ? chosen : null;
+  /** A no to a campaign counts only while it still covers something. */
+  const refusing = batch ? all === "no" : chosen === "no";
   const total = batch && !outdated ? readBatch({ ...draft, choice }, batch, all) : null;
   const reply = total ?? answer;
   const needsWords = total ? total.incomplete : answer.needsWords;
   // Changes he made that a no leaves behind.
-  const kept = batch
-    ? all === "no" &&
-      readBatch({ ...draft, choice: "" }, batch, null).states.some((state) => state === "edited")
-    : !answer.rewriting && readAnswer({ ...draft, choice: "" }, null, original).hasRewrite;
+  const kept =
+    !batch && !answer.rewriting && readAnswer({ ...draft, choice: "" }, null, original).hasRewrite;
   const sending = draft.status === "sending";
   const actorReady = boardMembers.length <= 1 || Boolean(actor);
   const sendDisabled =
@@ -469,8 +477,8 @@ export function DecisionCard({
 
   const changePiece = (key: string, change: Partial<PieceDraft>) =>
     write({
-      // Typing in a text or taking a piece out says he is past a no. Any other choice stands.
-      ...(chosen === "no" ? { choice: "" } : {}),
+      // Typing in the text says he is past a no. A no to a campaign is about the other pieces.
+      ...(chosen === "no" && !batch ? { choice: "" } : {}),
       pieces: { ...draft.pieces, [key]: { ...draft.pieces[key], ...change } },
     });
 
@@ -485,7 +493,7 @@ export function DecisionCard({
         decision,
         answer: reply.text,
         outcome: reply.outcome,
-        suggestNonGoal: chosen === "no" && draft.never,
+        suggestNonGoal: refusing && draft.never,
         seen: receipts,
         fallbackNote: route.guessed ? "If this isn't yours, pass it to the lead." : undefined,
       }),
@@ -581,30 +589,22 @@ export function DecisionCard({
           disabled: sending,
         }
       : undefined;
-  // What a yes or no to all is about: the finished pieces he has not touched. Never a small choice.
-  const texts = batch?.filter((piece) => !piece.choices.length).length ?? 0;
-  const rest =
-    total && batch
-      ? readBatch({ ...draft, choice: "" }, batch, "yes").states.filter(
-          (state) => state === "yes" || state === "noted",
-        ).length
-      : 0;
   const comments = draft.notes.filter((note) => note.text.trim()).length;
   const sendLabel = () => {
     if (total) {
-      const { yes, noted, edited, out, picked } = total.counts;
+      const { yes, noted, back, edited, no, picked, open } = total.counts;
       const one = texts === 1;
       const said = [
-        all === "no" && (one ? gt`no` : gt`no to all`),
         yes > 0 && (one ? gt`yes` : gt`${{ n: yes }} yes`),
-        noted > 0 &&
-          (total.again ? gt`${{ n: noted }} to change` : gt`${{ n: noted }} with a comment`),
+        noted > 0 && gt`${{ n: noted }} yes with a comment`,
+        back > 0 && gt`${{ n: back }} to change`,
         edited > 0 && gt`${{ n: edited }} with my wording`,
         picked > 0 && gt`${{ n: picked }} answered`,
-        out > 0 && gt`${{ n: out }} left out`,
+        no > 0 && (one ? gt`no` : no === texts ? gt`no to all` : gt`${{ n: no }} no`),
         draft.comment.trim() && !total.again && gt`your comment`,
       ].filter(Boolean);
       if (total.again) said.push(gt`then show me again`);
+      if (said.length && open > 0) said.push(gt`${{ n: open }} left for later`);
       return said.length ? gt`Send: ${{ what: said.join(", ") }}` : gt`Send`;
     }
     if (chosen === "other" && answer.hasRewrite && !answer.needsWords) {
@@ -844,6 +844,7 @@ export function DecisionCard({
                 decisionId={decision.id}
                 pieces={batch}
                 states={total?.states ?? []}
+                again={total?.returns ?? []}
                 drafts={draft.pieces}
                 seen={seenTexts}
                 companyName={entry.companyName}
@@ -1005,8 +1006,8 @@ export function DecisionCard({
                 {choices.length > 0 && (
                   <div className="flex flex-wrap gap-2 @2xl:flex-col">
                     {choices.map((option) => {
-                      // Every piece is changed or left out, so there is nothing left to say yes to.
-                      if (batch && option === YES_TO_ALL && rest === 0) return null;
+                      // Every piece has its own answer, so there is nothing left to say yes or no to.
+                      if (batch && rest === 0 && texts > 1) return null;
                       const selected = choice === option;
                       return (
                         <Button
@@ -1028,7 +1029,9 @@ export function DecisionCard({
                               : batch && option === NO_TO_ALL
                                 ? texts === 1
                                   ? gt`No`
-                                  : gt`No to all`
+                                  : rest === texts
+                                    ? gt`No to all`
+                                    : gt`No to the other ${{ n: rest }}`
                                 : choiceLabel(option)}
                             {isRecommended(option, summary) && (
                               <span className="block text-xs font-normal text-success">
@@ -1097,7 +1100,7 @@ export function DecisionCard({
                   />
                 )}
 
-                {chosen === "no" && (
+                {refusing && (
                   <label className="flex items-center gap-2 text-xs">
                     <input
                       type="checkbox"
@@ -1151,22 +1154,13 @@ export function DecisionCard({
                   </p>
                 )}
                 {total?.incomplete && (
-                  <p className={muted}>
-                    {all === null && rest > 0 ? (
-                      <T>Say yes or no to the rest, then send.</T>
-                    ) : (
-                      <button
-                        type="button"
-                        className="text-warning underline underline-offset-2"
-                        onClick={() => {
-                          const at = total.states.findIndex((s) => s === "open" || s === "empty");
-                          showPiece(batch![at]!.key);
-                        }}
-                      >
-                        {gt`${{ n: total.counts.open }} left to answer`}
-                      </button>
-                    )}
-                  </p>
+                  <button
+                    type="button"
+                    className="text-left text-xs text-warning underline underline-offset-2"
+                    onClick={() => showPiece(batch![total.states.indexOf("empty")]!.key)}
+                  >
+                    <T>One text is empty. Write what should go out, or undo.</T>
+                  </button>
                 )}
               </fieldset>
             </form>
@@ -1177,6 +1171,20 @@ export function DecisionCard({
                   {item.holdsBack === 1
                     ? gt`1 finished piece of the same kind waits behind this one.`
                     : gt`${{ n: item.holdsBack }} finished pieces of the same kind wait behind this one.`}
+                </p>
+              )}
+              {decision.expected && (
+                <p>
+                  <span className="text-muted-foreground">
+                    <T>What we expect:</T>
+                  </span>{" "}
+                  {plainDisplayText(decision.expected.what)}
+                  {decision.expected.by && (
+                    <span className="text-muted-foreground">
+                      {" "}
+                      {gt`(by ${{ day: expectedDay(decision.expected.by) }})`}
+                    </span>
+                  )}
                 </p>
               )}
               {decision.ifNoAnswer && (

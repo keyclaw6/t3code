@@ -27,6 +27,7 @@ import {
   type PieceDraft,
 } from "./board";
 import { parseDecisionFile, parseVisualFence } from "./decisions";
+import { readDrafts, writeDrafts } from "./local";
 import { buildAttentionQueue, findOpenTurns } from "./scope";
 
 describe("the board's own reading", () => {
@@ -409,35 +410,35 @@ describe("the board's own reading", () => {
       expect(friday.text).toContain("- demo: yes, with my comment below\nFlyt dem til fredag.");
     });
 
-    it("lets one piece be rewritten and another left out without stopping the rest", () => {
+    it("lets each piece have its own answer, and a yes to all cover the others", () => {
       const pieces = {
+        "note-1": { yes: true },
         "note-2": { body: "Mit opslag" },
         demo: { out: true, words: "For teknisk" },
       };
-      const answer = readBatch({ ...EMPTY_ANSWER, pieces }, posts, "yes");
-      expect(answer.counts).toMatchObject({ yes: 1, edited: 1, out: 1, open: 0 });
-      expect(answer.text).toContain("Yes to 1, 1 with my wording, 1 left out.");
+      const answer = readBatch({ ...EMPTY_ANSWER, pieces }, posts, null);
+      expect(answer.counts).toMatchObject({ yes: 1, edited: 1, no: 1, open: 0 });
+      expect(answer.text).toContain("Yes to 1, 1 with my wording, no to 1.");
       expect(answer.text).toContain(
         "- note-2: yes, with my wording. Use exactly this text:\n\nMit opslag",
       );
-      expect(answer.text).toContain("- demo: left out. “For teknisk”");
+      expect(answer.text).toContain("- demo: no. “For teknisk”");
       expect(answer.outcome).toBe("edited");
-      // Without his word on the last one there is no answer to send yet.
-      expect(readBatch({ ...EMPTY_ANSWER, pieces }, posts, null).incomplete).toBe(true);
+      // What he has not come to yet can wait, and is never taken for a yes or a no.
+      const some = readBatch({ ...EMPTY_ANSWER, pieces: { demo: { yes: true } } }, posts, null);
+      expect(some).toMatchObject({ incomplete: false, outcome: undefined });
+      expect(some.text).toBe(
+        "Yes to 1, 2 not answered yet.\n- note-1: not answered yet\n- note-2: not answered yet\n- demo: yes, unchanged",
+      );
+      // A no to all is about the ones without an answer of their own.
+      const others = readBatch({ ...EMPTY_ANSWER, pieces }, posts, "no");
+      expect(others.states).toEqual(["yes", "edited", "no"]);
+      const rest = readBatch({ ...EMPTY_ANSWER, pieces: { demo: { yes: true } } }, posts, "no");
+      expect(rest.text).toMatch(/^Yes to 1, no to 2\./);
+      expect(rest.outcome).toBe("edited");
     });
 
-    it("never says yes to an emptied text, and a no to all sends no rewrite", () => {
-      const pieces = { "note-1": { body: " " }, "note-2": { body: "Mit opslag" } };
-      const yes = readBatch({ ...EMPTY_ANSWER, pieces }, posts, "yes");
-      expect(yes.states).toEqual(["empty", "edited", "yes"]);
-      expect(yes.incomplete).toBe(true);
-      const no = readBatch({ ...EMPTY_ANSWER, pieces, comment: "Vent til januar." }, posts, "no");
-      expect(no.text).not.toContain("Mit opslag");
-      expect(no.text).toMatch(/^No to all 3\.[\s\S]*Vent til januar\.$/);
-      expect(no.outcome).toBe("rejected");
-    });
-
-    it("puts what he said about a piece on its line, and no answer to all speaks for a choice", () => {
+    it("sends a piece he comments on back to him, unless he says yes to it as well", () => {
       const note = {
         id: "1",
         groupKey: "k",
@@ -446,16 +447,110 @@ describe("the board's own reading", () => {
         quote: "To",
         text: "På dansk.",
       };
-      const noted = readBatch({ ...EMPTY_ANSWER, notes: [note] }, posts, "yes");
-      expect(noted.text).toContain("- demo: yes, with this comment. On “To”: På dansk.");
-      expect(noted).toMatchObject({
+      const said = { "note-1": { words: "Et andet billede." } };
+      const back = readBatch({ ...EMPTY_ANSWER, notes: [note], pieces: said }, posts, "yes");
+      expect(back.states).toEqual(["back", "yes", "back"]);
+      expect(back.returns).toEqual([true, false, true]);
+      expect(back.text).toMatch(/^Yes to 1, 2 to change\./);
+      expect(back.text).toContain(
+        "- note-1: change it as I say here, and show it to me again before it goes out. “Et andet billede.”",
+      );
+      expect(back.outcome).toBeUndefined();
+      const pieces = { "note-1": { ...said["note-1"], yes: true }, demo: { yes: true } };
+      const done = readBatch({ ...EMPTY_ANSWER, notes: [note], pieces }, posts, "yes");
+      expect(done.text).toContain("- demo: yes, with this comment. On “To”: På dansk.");
+      expect(done).toMatchObject({
         outcome: "edited",
-        summary: "Yes to 2, yes to 1 with a comment.",
+        summary: "Yes to 1, yes to 2 with a comment.",
       });
-      const again = readBatch({ ...EMPTY_ANSWER, notes: [note], showAgain: true }, posts, "yes");
-      expect(again.text).toMatch(/^Yes to 2, 1 to change\./);
-      expect(again.text).toContain("- demo: change it as I say here, and show it to me again");
-      // A comment on all of them approves none before he has seen what it changes.
+      // His own wording and a wish besides: he sees it once more, until he says yes to that too.
+      const both = { "note-2": { body: "Mit opslag", words: "Find et billede." } };
+      const shown = readBatch({ ...EMPTY_ANSWER, pieces: both }, posts, "yes");
+      expect(shown.text).toContain("- note-2: use my wording below, and show me the finished");
+      expect(shown.outcome).toBeUndefined();
+      expect(
+        readBatch(
+          { ...EMPTY_ANSWER, pieces: { "note-2": { ...both["note-2"], yes: true } } },
+          posts,
+          "yes",
+        ).text,
+      ).toContain("- note-2: yes, with my wording. Use exactly this text. “Find et billede.”:");
+    });
+
+    it("lets nothing out before he has seen it, when that is what he asked for", () => {
+      const noted = { "note-1": { yes: true, words: "Brug blå." } };
+      const own = { "note-2": { body: "Mit opslag", yes: true } };
+      const wish = { comment: "Ret datoerne.", showAgain: true };
+      const held = readBatch(
+        { ...EMPTY_ANSWER, ...wish, pieces: { ...noted, ...own } },
+        posts,
+        "yes",
+      );
+      expect(held.text).not.toMatch(/: yes/);
+      expect(held.returns).toEqual([true, true, true]);
+      expect(held.outcome).toBeUndefined();
+      // The same when every piece has a comment of its own.
+      const each = Object.fromEntries(posts.map(({ key }) => [key, { yes: true, words: "Blå." }]));
+      const all = readBatch({ ...EMPTY_ANSWER, ...wish, pieces: each }, posts, null);
+      expect(all).toMatchObject({ canAskAgain: true, states: ["back", "back", "back"] });
+      // Without that wish his yes stands, and each line points to the comment on all of them.
+      const free = readBatch(
+        { ...EMPTY_ANSWER, comment: "Ret datoerne.", pieces: { ...noted, ...own } },
+        posts,
+        "yes",
+      );
+      expect(free.text).toContain(
+        "- note-1: yes, with this comment and the one below. “Brug blå.”",
+      );
+      expect(free.text).toContain(
+        "- note-2: yes, with my wording and my comment below. Use this text:",
+      );
+      // A text he only edited is no yes to what his comment changes in it.
+      const edited = readBatch(
+        { ...EMPTY_ANSWER, comment: "Ret datoerne.", pieces: { "note-2": { body: "Mit opslag" } } },
+        posts,
+        "no",
+      );
+      expect(edited.text).toContain("- note-2: use my wording below, and show me the finished");
+      expect(edited.outcome).toBeUndefined();
+    });
+
+    it("keeps every part of an answer he has not sent, also when the app closes", () => {
+      const pieces: Record<string, Required<PieceDraft>> = {
+        "note-1": {
+          body: "Mit opslag",
+          headers: { Subject: "Hej" },
+          yes: true,
+          out: false,
+          choice: "Ja",
+          words: "Brug blå.",
+        },
+      };
+      writeDrafts({ q: { ...EMPTY_ANSWER, pieces } });
+      expect(readDrafts().q?.pieces).toEqual(pieces);
+      writeDrafts({});
+    });
+
+    it("never says yes to an emptied text", () => {
+      const pieces = { "note-1": { body: " ", yes: true }, "note-2": { body: "Mit opslag" } };
+      const yes = readBatch({ ...EMPTY_ANSWER, pieces }, posts, "yes");
+      expect(yes.states).toEqual(["empty", "edited", "yes"]);
+      expect(yes.incomplete).toBe(true);
+    });
+
+    it("reads a yes or no to all as the answer to the only piece left", () => {
+      const last = [posts[2]!, { key: "later", original: null, choices: ["Ja", "Nej"] }];
+      const pieces = { demo: { words: "Et andet billede." }, later: { choice: "Ja" } };
+      expect(readBatch({ ...EMPTY_ANSWER, pieces }, last, null).states).toEqual(["back", "picked"]);
+      expect(readBatch({ ...EMPTY_ANSWER, pieces }, last, "yes").text).toBe(
+        "Yes to 1 with a comment, 1 answered.\n- demo: yes, with this comment. “Et andet billede.”\n- later: Ja",
+      );
+      expect(readBatch({ ...EMPTY_ANSWER, pieces }, last, "no").text).toContain(
+        "- demo: no. “Et andet billede.”",
+      );
+    });
+
+    it("holds every piece for a comment on all of them, and lets no answer to all speak for a choice", () => {
       const general = {
         comment: "Ret priserne.",
         showAgain: true,
@@ -464,32 +559,24 @@ describe("the board's own reading", () => {
       const held = readBatch({ ...EMPTY_ANSWER, ...general }, posts, "yes");
       expect(held.text).toBe(
         [
-          "2 to change, 1 left out.",
+          "2 to change, no to 1.",
           "- note-1: no yes yet. Change it as my comment below says, and show it to me again",
           "- note-2: no yes yet. Change it as my comment below says, and show it to me again",
-          "- demo: left out",
+          "- demo: no",
           "Ret priserne.",
           "Show me what this changes before it goes out.",
         ].join("\n"),
       );
       expect(held.outcome).toBeUndefined();
       expect(held.summary).toContain("Show me again first.");
-      expect(held.counts).toMatchObject({ yes: 0, noted: 2, out: 1 });
       const all = [...posts, { key: "later", original: null, choices: ["Ja (anbefalet)", "Nej"] }];
-      const pieces = {
-        later: { choice: "Ja (anbefalet)" },
-        demo: { out: true, words: "For teknisk" },
-      };
-      const no = readBatch({ ...EMPTY_ANSWER, pieces }, all, "no");
-      expect(no.text).toMatch(/^No to all 3, 1 answered\./);
-      expect(no.text).toContain("- later: Ja");
-      expect(no.text).toContain("- demo: no. “For teknisk”");
-      // Leaving every one of them out is a no, however he got there.
+      const pieces = { later: { choice: "Ja (anbefalet)" }, demo: { out: true } };
+      const no = readBatch({ ...EMPTY_ANSWER, pieces, comment: "Vent." }, all, "no");
+      expect(no.text).toMatch(/^No to all 3, 1 answered\.[\s\S]*- later: Ja\nVent\.$/);
+      expect(no.outcome).toBe("rejected");
+      // Saying no to every one of them is a no, however he got there.
       const gone = Object.fromEntries(posts.map(({ key }) => [key, { out: true }]));
-      expect(readBatch({ ...EMPTY_ANSWER, pieces: gone }, posts, null)).toMatchObject({
-        outcome: "rejected",
-        incomplete: false,
-      });
+      expect(readBatch({ ...EMPTY_ANSWER, pieces: gone }, posts, null).outcome).toBe("rejected");
     });
 
     it("answers small choices one by one, or in his own words", () => {
@@ -503,12 +590,11 @@ describe("the board's own reading", () => {
         buys,
         null,
       );
-      expect(one).toMatchObject({ incomplete: true, outcome: undefined });
+      expect(one).toMatchObject({ incomplete: false, outcome: undefined });
       expect(one.text).toContain("- google: Privat\n- stol: not answered yet");
       // An option the agents have since taken away is no longer his answer.
       const gone = { google: { choice: "Begge" }, stol: { choice: "Firma" } };
       expect(readBatch({ ...EMPTY_ANSWER, pieces: gone }, buys, null)).toMatchObject({
-        incomplete: true,
         counts: { picked: 1, open: 1 },
       });
       const words = readBatch({ ...EMPTY_ANSWER, comment: "Alle er private." }, buys, null);
@@ -689,6 +775,26 @@ describe("whose turn it is, and what happened", () => {
       [[["result", "Marketing"]], { file: 1, run: 1 }],
       [[["decided", "Fjern det med demo"]], {}],
     ]);
+  });
+
+  it("brings a decision back on the day its result was looked at", () => {
+    const home = space([]);
+    const expected = { what: "50 visitors", by: "2026-12-21" };
+    const turnedOut = { at: "2026-12-21", result: "worse", text: "12 visitors." };
+    const days = buildPast<Space>({
+      spaces: [home],
+      decisions: [
+        decision(home, "calendar", { status: "decided", expected, turnedOut }),
+        decision(home, "guide", { status: "decided", expected }),
+      ],
+      outbound: [],
+      said: [],
+    });
+    expect(
+      days
+        .flatMap((day) => day.entries)
+        .map((e) => [e.kind, e.title, e.note, dayOffset(e.at, now)]),
+    ).toEqual([["checked", "calendar", "12 visitors.", -2]]);
   });
 
   it("shows only what is known to have gone out, and what came of an answer", () => {
