@@ -39,7 +39,7 @@ export interface CopyEdit {
 }
 
 const hasFields = (artifact: DecisionArtifact | null) =>
-  artifact?.type === "email" || artifact?.type === "page";
+  artifact?.type === "email" || artifact?.type === "message" || artifact?.type === "page";
 
 /** The text the agents bound to a question, split into its fields and its body. */
 export function originalText(artifact: DecisionArtifact | null, copyText: string): OriginalText {
@@ -439,8 +439,8 @@ export function DecisionArtifactPreview({
     );
   }
 
-  // 3. Email Preview (light surface, displays EVERY parsed header so Bcc/Reply-To/Attachments are never hidden)
-  if (artifact?.type === "email") {
+  // 3. Email and direct message (light surface, displays EVERY parsed header so Bcc/Reply-To/Attachments are never hidden)
+  if (artifact?.type === "email" || artifact?.type === "message") {
     const parsed = copyText ? parseHeaderedCopy(copyText) : { headers: [], body: "" };
     const headerCounts = new Map<string, number>();
     const keyedHeaders = parsed.headers.map((h) => {
@@ -454,7 +454,7 @@ export function DecisionArtifactPreview({
       <div
         style={LIGHT_PREVIEW_STYLE}
         className="max-w-[640px] overflow-hidden rounded-xl border border-border bg-card text-foreground shadow-sm"
-        data-artifact-preview="email"
+        data-artifact-preview={artifact.type}
       >
         {keyedHeaders.length > 0 && (
           <div className="space-y-1.5 border-b border-border bg-muted px-4 py-3 text-xs">
@@ -465,6 +465,7 @@ export function DecisionArtifactPreview({
                 lower === "cc" ||
                 lower === "bcc" ||
                 lower === "subject" ||
+                lower === "channel" ||
                 lower === "attachments";
               return (
                 <div key={h.id} className={`flex gap-2 ${lower === "subject" ? "pt-1" : ""}`}>
@@ -486,6 +487,23 @@ export function DecisionArtifactPreview({
         {parsed.body && (
           <div className="px-4 py-4">
             <Copy text={reflowCopyText(parsed.body)} edit={edit} />
+          </div>
+        )}
+        {images.length > 0 && (
+          <div
+            className={`border-t border-border bg-muted ${images.length > 1 ? "grid grid-cols-2 gap-0.5" : ""}`}
+          >
+            {images.map((path, idx) => (
+              <Visual
+                key={path}
+                project={project}
+                path={path}
+                label={gt`Picture ${{ n: idx + 1 }}`}
+                natural
+                frameless
+                onDigest={onDigest}
+              />
+            ))}
           </div>
         )}
       </div>

@@ -8,6 +8,7 @@ import {
   LayersIcon,
   MailIcon,
   MessageCircleQuestionIcon,
+  MessageSquareIcon,
   SplitIcon,
 } from "lucide-react";
 import type { ReactNode } from "react";
@@ -234,13 +235,15 @@ export function ItemMark({
     const Known =
       artifact?.type === "email"
         ? MailIcon
-        : artifact?.type === "web"
-          ? GlobeIcon
-          : images.length > 0
-            ? ImageIcon
-            : item.need === "approve"
-              ? FileTextIcon
-              : Icon;
+        : artifact?.type === "message"
+          ? MessageSquareIcon
+          : artifact?.type === "web"
+            ? GlobeIcon
+            : images.length > 0
+              ? ImageIcon
+              : item.need === "approve"
+                ? FileTextIcon
+                : Icon;
     return onlyOwn && Known === Icon ? null : <Mark Icon={Known} />;
   }
   return onlyOwn ? null : <Mark Icon={Icon} />;

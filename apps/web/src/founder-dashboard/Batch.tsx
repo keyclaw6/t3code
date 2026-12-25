@@ -17,6 +17,7 @@ import {
   type PieceDraft,
   type PieceState,
 } from "./board";
+import { WhatCameBefore } from "./Before";
 import { SinceLast } from "./Changes";
 import type { Workspace } from "./Dashboard";
 import { DecisionArtifactPreview, LIGHT_PREVIEW_STYLE, originalText } from "./DecisionArtifact";
@@ -24,6 +25,7 @@ import {
   detectLegacyArtifact,
   plainDisplayText,
   type DecisionArtifact,
+  type Before,
   type DecisionAsk,
   type ParsedDecision,
 } from "./decisions";
@@ -412,6 +414,9 @@ export function BatchPieces({
   again,
   drafts,
   seen,
+  before,
+  documentPath,
+  now,
   companyName,
   space,
   disabled,
@@ -426,6 +431,9 @@ export function BatchPieces({
   drafts: Readonly<Record<string, PieceDraft>>;
   /** Each text as it was when he last answered. */
   seen: Readonly<Record<string, string>>;
+  before: Readonly<Record<string, Before>>;
+  documentPath: string;
+  now: number;
   companyName: string;
   space: Workspace;
   disabled: boolean;
@@ -479,6 +487,14 @@ export function BatchPieces({
               )}
             </h3>
 
+            {before[piece.key] && !draft?.out && (
+              <WhatCameBefore
+                before={before[piece.key]!}
+                space={space}
+                documentPath={documentPath}
+                now={now}
+              />
+            )}
             {piece.original && !draft?.out && state !== "edited" && (
               <SinceLast before={seen[piece.key]} after={whole(piece.original, undefined)} />
             )}

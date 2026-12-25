@@ -53,6 +53,10 @@ export type DecisionArtifact =
       readonly type: "email";
     }
   | {
+      /** A direct message or a reply in another service. Its Channel and To stand in the text, as a mail's do. */
+      readonly type: "message";
+    }
+  | {
       readonly type: "web";
       readonly before?: string | undefined;
       readonly after: string;
@@ -87,6 +91,21 @@ export interface DecisionDraftSummary {
   readonly version: number;
   readonly heading: string;
   readonly text: string;
+}
+
+/** An earlier mail, message, call or meeting. */
+export interface Earlier {
+  /** YYYY-MM-DD */
+  readonly day: string;
+  readonly who: string;
+  /** Written or said by our own side: `Us: <name>`. */
+  readonly ours: boolean;
+  readonly text: string;
+}
+
+export interface Before {
+  readonly summary: string;
+  readonly messages: readonly Earlier[];
 }
 
 export interface Expected {
@@ -130,6 +149,8 @@ export interface ParsedDecision {
   readonly ifNoAnswer: string | null;
   /** What his answer should lead to, and the day to look at it. */
   readonly expected: Expected | null;
+  /** What happened earlier with whom this goes to, by piece. A question without pieces is "main". */
+  readonly before: Readonly<Record<string, Before>>;
   readonly turnedOut: TurnedOut | null;
   readonly priority: number | null;
   readonly artifact: DecisionArtifact | null;
@@ -323,6 +344,9 @@ const JsonArtifactSchema = Schema.Union([
     type: Schema.Literal("email"),
   }),
   Schema.Struct({
+    type: Schema.Literal("message"),
+  }),
+  Schema.Struct({
     type: Schema.Literal("web"),
     before: optionalText,
     after: nonEmpty,
@@ -410,6 +434,27 @@ function safeRepoPath(path: string): boolean {
     !/^[./\\~]|[\\:?#%\0]|(?:^|\/)\.|\/\//.test(path) &&
     !/(?:credential|secret|password|token|\.key$|\.pem$)/i.test(path)
   );
+}
+
+function isRealDay(day: string): boolean {
+  const at = new Date(`${day}T00:00:00Z`);
+  return Number.isFinite(at.getTime()) && at.toISOString().startsWith(day);
+}
+
+/** `## Before this`: a summary, then `### <YYYY-MM-DD> | <who>` with what was written or said. */
+export function parseBefore(body: string): Before {
+  return {
+    summary: textBeforeHeading(body, 3).trim(),
+    messages: markdownSections(body, 3).flatMap(({ title, body: text }) => {
+      const head = /^(\d{4}-\d{2}-\d{2})\s*\|\s*(us:\s*)?(\S.*)$/i.exec(title);
+      if (!head || !isRealDay(head[1]!)) return [];
+      // Written as a quote, so no line in it can be taken for a heading of the file's own.
+      const plain = text.replace(/^>[ \t]?/gm, "").trim();
+      return plain
+        ? [{ day: head[1]!, who: head[3]!.trim(), ours: Boolean(head[2]), text: plain }]
+        : [];
+    }),
+  };
 }
 
 /**
@@ -864,6 +909,14 @@ function parseV2Decision(
   const parts = markdownSections(extracted.bodyWithoutBlock, 2);
   const why = extractDepthSection(parts, 1, warnings);
   const evidence = extractDepthSection(parts, 2, warnings);
+  const before: Record<string, Before> = {};
+  for (const { title, body } of parts) {
+    const match = /^Before this(?::\s*(.+))?$/i.exec(title);
+    if (!match) continue;
+    const key = match[1]?.trim() || "main";
+    if (before[key]) warnings.push(`Two sections "${title}"`);
+    before[key] ??= parseBefore(body);
+  }
 
   const metaCopies: CopyRef[] = [];
   if (meta.copy) {
@@ -944,7 +997,7 @@ function parseV2Decision(
     label: string,
   ) => {
     if (!art) return;
-    if ((art.type === "post" || art.type === "email") && !hasCopy) {
+    if (["post", "email", "message"].includes(art.type) && !hasCopy) {
       warnings.push(`${label} (${art.type}) requires bound copy`);
     } else if (art.type === "page" && !hasCopy && !art.cover) {
       warnings.push(`${label} (page) requires bound copy or cover`);
@@ -1025,6 +1078,7 @@ function parseV2Decision(
     dueBy: meta.dueBy && Number.isFinite(parseStrictInstant(meta.dueBy)) ? meta.dueBy : null,
     blocks: meta.blocks ?? null,
     ifNoAnswer: meta.ifNoAnswer ?? null,
+    before,
     expected: meta.expected ? { what: meta.expected.what, by: meta.expected.by ?? null } : null,
     turnedOut: meta.turnedOut ?? null,
     priority: meta.priority ?? null,
@@ -1306,6 +1360,7 @@ function parseLegacyDecision(path: string, id: string, raw: string): ParsedDecis
     dueBy: null,
     blocks: null,
     ifNoAnswer: null,
+    before: {},
     expected: null,
     turnedOut: null,
     priority: null,
@@ -1364,6 +1419,7 @@ export function parseDecisionFile(path: string, contents: string): ParsedDecisio
       dueBy: null,
       blocks: null,
       ifNoAnswer: null,
+      before: {},
       expected: null,
       turnedOut: null,
       priority: null,
@@ -2251,6 +2307,7 @@ export interface HeaderedCopy {
 }
 
 const KNOWN_COPY_HEADERS = new Set([
+  "channel",
   "from",
   "to",
   "cc",
@@ -2344,6 +2401,7 @@ export function detectLegacyArtifact(
     if (keys.has("to") && keys.has("subject")) {
       return { type: "email" };
     }
+    if (keys.has("to") && keys.has("channel")) return { type: "message" };
   }
 
   return null;

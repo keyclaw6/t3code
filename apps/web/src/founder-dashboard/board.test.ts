@@ -26,7 +26,7 @@ import {
   type PastEntry,
   type PieceDraft,
 } from "./board";
-import { parseDecisionFile, parseVisualFence } from "./decisions";
+import { parseBefore, parseDecisionFile, parseVisualFence } from "./decisions";
 import { readDrafts, writeDrafts } from "./local";
 import { buildAttentionQueue, findOpenTurns } from "./scope";
 
@@ -774,6 +774,55 @@ describe("whose turn it is, and what happened", () => {
     ).toEqual([
       [[["result", "Marketing"]], { file: 1, run: 1 }],
       [[["decided", "Fjern det med demo"]], {}],
+    ]);
+  });
+
+  it("shows what came before a mail, for the whole question or for one piece of it", () => {
+    const body = [
+      "He asked for a price.",
+      "",
+      "### 2026-12-10 | Us: Kristian Bilstrup",
+      "",
+      "> It is 420,000 kr.",
+      ">",
+      "> ## Not a heading of ours",
+      "",
+      "### 11 December, Thomas",
+      "",
+      "> Dropped, since the board cannot place it.",
+      "",
+      "### 2026-02-30 | Thomas",
+      "",
+      "> No such day.",
+      "",
+      "### 2026-12-10 | Thomas",
+      "",
+      ">\t",
+      "",
+      "### 2026-12-11 | Thomas Brink, Varde",
+      "",
+      "> Can you call me?",
+    ].join("\n");
+    expect(parseBefore(body)).toEqual({
+      summary: "He asked for a price.",
+      messages: [
+        {
+          day: "2026-12-10",
+          who: "Kristian Bilstrup",
+          ours: true,
+          text: "It is 420,000 kr.\n\n## Not a heading of ours",
+        },
+        { day: "2026-12-11", who: "Thomas Brink, Varde", ours: false, text: "Can you call me?" },
+      ],
+    });
+    const { before, why } = parseDecisionFile(
+      "decisions/q.md",
+      `# Q\n\n\`\`\`json decision\n{"schema":2,"status":"waiting"}\n\`\`\`\n\nShort.\n\n## Before this\n\n${body}\n\n## Before this: anna\n\nFirst contact.\n\n## Why\n\nBecause.`,
+    );
+    expect([Object.keys(before), before.anna?.summary, why]).toEqual([
+      ["main", "anna"],
+      "First contact.",
+      "Because.",
     ]);
   });
 

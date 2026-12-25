@@ -30,6 +30,7 @@ import { serverEnvironment } from "~/state/server";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { BatchPieces, BatchTiles, editorId, readPieces, startEditing } from "./Batch";
+import { WhatCameBefore } from "./Before";
 import {
   choiceKind,
   errandSteps,
@@ -372,7 +373,7 @@ export function DecisionCard({
   );
   const batch =
     // Also when one piece is left: the others were answered, and it still has its own text and choices.
-    !decision.legacy && decision.asks.some((ask) => ask.key !== "main")
+    decision.intro !== undefined
       ? readPieces(decision, entry.companyName, space.files?.copySections ?? {})
       : null;
   const hasMaterial =
@@ -779,6 +780,14 @@ export function DecisionCard({
               documentPath={decision.path}
             />
           )}
+          {!batch && decision.before.main && (
+            <WhatCameBefore
+              before={decision.before.main}
+              space={space}
+              documentPath={decision.path}
+              now={now}
+            />
+          )}
           {!hasMaterial &&
             decision.kind !== "errand" &&
             answerable &&
@@ -846,6 +855,9 @@ export function DecisionCard({
                 states={total?.states ?? []}
                 again={total?.returns ?? []}
                 drafts={draft.pieces}
+                before={decision.before}
+                documentPath={decision.path}
+                now={now}
                 seen={seenTexts}
                 companyName={entry.companyName}
                 space={space}

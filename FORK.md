@@ -107,6 +107,8 @@ How he answers:
   he has not come to stays open. All of it is one message with a line for each piece.
 - Choosing never sends. Send says what will be sent. His changes to a text go with every answer but a
   no, and only a yes or a change makes them approved.
+- A mail, message, invitation or call stands under what came before it (`Before.tsx`, from the question's
+  `## Before this`): a summary, then the one or two earlier messages that matter, ours to the right.
 - What he has begun is kept on the device until it is sent (`readDrafts` in `local.ts`). When a text he
   answered comes back, "What is new since you answered" compares it with what he last saw (`Changes.tsx`).
 
