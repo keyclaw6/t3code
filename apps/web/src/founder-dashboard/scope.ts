@@ -15,6 +15,8 @@ import {
   parseBoardMembers,
   parseRecordedLeadThread,
   parseStrictInstant,
+  parseThreeHorizonPlan,
+  plainDisplayText,
   parseTimedLanes,
   type CheckoutVcsFacts,
   type DecisionLogEntry,
@@ -25,7 +27,7 @@ import {
   type ParsedDecision,
   type TimedLane,
 } from "./decisions";
-import { dayOffset, groupBy } from "./board";
+import { dayOffset, groupBy, parseBlockers } from "./board";
 import { cardVersionKey, SENT_EXPIRY_MS } from "./local";
 import type { Outbound, Pending } from "./records";
 
@@ -118,7 +120,7 @@ export function waitingQuestions(
   }[],
   snoozes: Readonly<Record<string, number>>,
   sent: Readonly<Record<string, number>>,
-): string[] {
+): { readonly question: string; readonly decision: ParsedDecision }[] {
   const copies = groupBy(found, ({ groupKey, decision }) => `${groupKey}:${decision.id}`);
   return [...copies].flatMap(([question, held]) => {
     const merged = mergeDecisionCopies(
@@ -129,8 +131,51 @@ export function waitingQuestions(
     const key = cardVersionKey(groupKey, decision.id, decision.version);
     const waits =
       isOpenDecision(decision.state) && decision.state !== "prepared" && !decision.parseError;
-    return waits && snoozes[key] === undefined && sent[key] === undefined ? [question] : [];
+    return waits && snoozes[key] === undefined && sent[key] === undefined
+      ? [{ question, decision }]
+      : [];
   });
+}
+
+/** Work that moves again only when he answers, and that has waited long enough to tell him so. */
+export interface Standstill {
+  readonly title: string;
+  readonly days: number;
+  /** The company's own plan names it as in the way. */
+  readonly named: boolean;
+}
+
+/** A day or two is not a blockade. What the plan itself says he holds up is told sooner. */
+const STILL_DAYS = 14;
+const NAMED_STILL_DAYS = 3;
+
+/** What the plan says is in the way until he answers a question, by that question. */
+export function namedStandstills(
+  plans: readonly { readonly groupKey: string; readonly plan: string | null | undefined }[],
+): ReadonlyMap<string, string> {
+  return new Map(
+    plans.flatMap(({ groupKey, plan }) =>
+      (parseBlockers(parseThreeHorizonPlan(plan).bottlenecks) ?? []).flatMap((blocker) =>
+        blocker.owner === "you" && blocker.question
+          ? [[`${groupKey}:${blocker.question}`, blocker.title] as const]
+          : [],
+      ),
+    ),
+  );
+}
+
+export function findStandstill(
+  decision: ParsedDecision,
+  named: string | undefined,
+  now: number,
+): Standstill | null {
+  // With a newer version unsent the agents have the next move, and what goes out by itself moves.
+  if (decision.draft || decision.publishAt || !decision.readyAt) return null;
+  const days = -dayOffset(Date.parse(decision.readyAt), now);
+  if (named && days >= NAMED_STILL_DAYS) return { title: named, days, named: true };
+  return decision.blocks && days >= STILL_DAYS
+    ? { title: plainDisplayText(decision.blocks), days, named: false }
+    : null;
 }
 
 export function decisionPage(paths: readonly string[], limit: number) {
@@ -807,6 +852,7 @@ export type AttentionItem<
       readonly entry: MergedDecisionEntry<TSpace>;
       /** Finished work of the same kind the agents hold back until this is answered. */
       readonly holdsBack: number;
+      readonly stopped: Standstill | null;
     }
   | {
       readonly kind: "pending";
@@ -877,6 +923,8 @@ export interface Visit {
   readonly keys: readonly string[];
   readonly first: ReadonlySet<string>;
   readonly needs: readonly NeedKind[];
+  /** Something was due so soon that it stood before what stands still. */
+  readonly pressing: boolean;
 }
 
 interface Listed {
@@ -884,13 +932,17 @@ interface Listed {
   readonly first: boolean;
   readonly urgent: boolean;
   readonly need: NeedKind;
+  readonly stopped?: Standstill | null;
 }
 
 export function startVisit(items: readonly Listed[]): Visit {
   return {
     keys: items.map((item) => item.key),
     first: new Set(items.filter((item) => item.first).map((item) => item.key)),
-    needs: [...new Set(items.filter((item) => !item.first).map((item) => item.need))],
+    needs: [
+      ...new Set(items.filter((item) => !item.first && !item.stopped).map((item) => item.need)),
+    ],
+    pressing: items[0]?.first === true,
   };
 }
 
@@ -898,7 +950,8 @@ export function startVisit(items: readonly Listed[]): Visit {
 export function keepOrder<TItem extends Listed>(items: readonly TItem[], visit: Visit): TItem[] {
   const at = new Map(visit.keys.map((key, index) => [key, index] as const));
   const place = (item: TItem) => {
-    if (item.first) return -1;
+    if (item.stopped) return visit.pressing ? -1 : -2;
+    if (item.first) return visit.pressing ? -2 : -1;
     const kind = visit.needs.indexOf(item.need);
     return kind < 0 ? visit.needs.length + NEED_ORDER[item.need] : kind;
   };
@@ -970,9 +1023,15 @@ function isReadyWork(decision: ParsedDecision) {
   );
 }
 
+/** How many finished pieces one answer releases. The small choices beside them are not pieces. */
+export function finishedPieces(decision: ParsedDecision): number {
+  return decision.asks.filter((ask) => ask.copy || ask.artifact || ask.images?.length).length;
+}
+
 /**
- * The one queue behind the counts, the Overview and Needs you. The few that matter most come
- * first, whatever kind of attention they take. The rest follow by kind. A decision file nobody can act on (unreadable,
+ * The one queue behind the counts, the Overview and Needs you. What stands still because of him comes
+ * first, unless something is due by tomorrow. Then the few that matter most, whatever kind of attention
+ * they take. The rest follow by kind. A decision file nobody can act on (unreadable,
  * or different on two machines) is the agents' to repair, so it is returned apart as `broken`.
  */
 export function buildAttentionQueue<
@@ -997,6 +1056,8 @@ export function buildAttentionQueue<
   readonly openTurns: readonly OpenTurn<TSpace>[];
   readonly snoozes: Readonly<Record<string, number>>;
   readonly sentReceipts: Readonly<Record<string, number>>;
+  /** From `namedStandstills`. */
+  readonly named?: ReadonlyMap<string, string>;
   readonly now: number;
 }) {
   const items: AttentionItem<TSpace>[] = [];
@@ -1089,6 +1150,11 @@ export function buildAttentionQueue<
       reason,
       entry,
       holdsBack: 0,
+      stopped: findStandstill(
+        entry.decision,
+        input.named?.get(`${entry.groupKey}:${entry.decision.id}`),
+        input.now,
+      ),
     });
   }
 
@@ -1195,16 +1261,39 @@ export function buildAttentionQueue<
     );
   };
   items.sort(byImportance);
-  // A short list needs no beginning. In a long one, everything due this week belongs to it.
+  const dueBy = (item: AttentionItem<TSpace>, days: number) =>
+    item.deadlineMs !== null && dayOffset(item.deadlineMs, input.now) <= days;
+  // What is due this week, then what the plan names, then the most finished work, then the oldest.
+  const stopped = items
+    .flatMap((item) =>
+      item.kind === "decision" && item.stopped ? [{ item, ...item.stopped }] : [],
+    )
+    .toSorted(
+      (a, b) =>
+        Number(b.item.urgent) - Number(a.item.urgent) ||
+        (a.item.urgent ? a.item.deadlineMs! - b.item.deadlineMs! : 0) ||
+        Number(b.named) - Number(a.named) ||
+        finishedPieces(b.item.entry.decision) - finishedPieces(a.item.entry.decision) ||
+        b.days - a.days,
+    )
+    .map(({ item }) => item);
+  const others = items.filter((item) => item.kind !== "decision" || !item.stopped);
+  const pressing = others.some((item) => dueBy(item, 1));
+  const dueThisWeek = others.filter((item) => item.urgent).length;
+  // A short list needs no beginning. In a long one, everything due this week belongs to it. Above what
+  // stands still, only what has a date.
   const firstCount =
-    items.length < FIRST_FROM
-      ? 0
-      : Math.max(FIRST_COUNT, items.filter((item) => item.urgent).length);
+    pressing && stopped.length > 0
+      ? dueThisWeek
+      : others.length < FIRST_FROM
+        ? 0
+        : Math.max(FIRST_COUNT, dueThisWeek);
   const place = (need: NeedKind) =>
-    firstCount ? NEED_ORDER[need] : items.findIndex((item) => item.need === need);
+    firstCount ? NEED_ORDER[need] : others.findIndex((item) => item.need === need);
+  const first = others.slice(0, firstCount).map((item) => ({ ...item, first: true }));
   const ordered = [
-    ...items.slice(0, firstCount).map((item) => ({ ...item, first: true })),
-    ...items.slice(firstCount).toSorted((a, b) => place(a.need) - place(b.need)),
+    ...(pressing ? [...first, ...stopped] : [...stopped, ...first]),
+    ...others.slice(firstCount).toSorted((a, b) => place(a.need) - place(b.need)),
   ];
 
   const countsByGroup = new Map<string, number>();

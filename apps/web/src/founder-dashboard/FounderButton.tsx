@@ -48,17 +48,28 @@ export function FounderButton({
     (threads) => selectThreads(threads.filter(waiting), projects, live).length,
   );
   const questions = useQuestionCount((state) => state.count);
+  const stopped = useQuestionCount((state) => state.stopped);
   const count = requests + questions;
   return (
     <Item
-      label={gt`Founder Dashboard`}
+      label={
+        stopped === 0
+          ? gt`Founder Dashboard`
+          : gt`Founder Dashboard: you are the blocker (${{ n: stopped }})`
+      }
       icon={
         <>
           <QuestionWatch />
           <PanelsTopLeftIcon />
           {count > 0 && (
-            <span className="absolute -top-0.5 -right-0.5 min-w-3.5 rounded-full bg-primary px-0.5 text-center text-3xs leading-3.5 font-semibold text-primary-foreground">
-              {count}
+            <span
+              className={`absolute -top-0.5 -right-0.5 min-w-3.5 rounded-full px-0.5 text-center text-3xs leading-3.5 font-semibold ${
+                stopped > 0
+                  ? "bg-destructive text-background"
+                  : "bg-primary text-primary-foreground"
+              }`}
+            >
+              {stopped || count}
             </span>
           )}
         </>

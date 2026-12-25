@@ -16,7 +16,7 @@ import {
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
-import { ArrowLeftIcon, CheckIcon, StarIcon } from "lucide-react";
+import { ArrowLeftIcon, CheckIcon, OctagonPauseIcon, StarIcon } from "lucide-react";
 import { useEffect, useEffectEvent, useState, type ComponentProps } from "react";
 import { ChildApproval } from "~/components/chat/ChildThreadApprovals";
 import { Button } from "~/components/ui/button";
@@ -497,7 +497,7 @@ export function NeedsYou({
   });
 
   const open = selected !== null || held !== undefined;
-  const { first, rest } = splitFirst(items);
+  const { stopped, stoppedLeads, first, rest } = splitFirst(items);
   const row = (item: AttentionItem<Workspace>) => {
     const current = !held && active?.key === item.key;
     return (
@@ -532,6 +532,25 @@ export function NeedsYou({
       </button>
     );
   };
+  const standstills = stopped.length > 0 && (
+    <section aria-label={gt`You are the blocker`} className="space-y-1">
+      <h2 className="flex items-center gap-2 pb-0.5 font-semibold">
+        <OctagonPauseIcon className="size-4 text-warning" aria-hidden />
+        <T>You are the blocker</T>
+        <span className="font-normal tabular-nums text-muted-foreground">{stopped.length}</span>
+      </h2>
+      {stopped.map(row)}
+    </section>
+  );
+  const startHere = first.length > 0 && (
+    <section aria-label={gt`Start here`} className="space-y-1">
+      <h2 className="flex items-center gap-2 pb-0.5 font-semibold">
+        <StarIcon className="size-4 text-primary" aria-hidden />
+        {stoppedLeads ? <T>Then these</T> : <T>Start here</T>}
+      </h2>
+      {first.map(row)}
+    </section>
+  );
   return (
     <div className="grid items-start gap-6 @4xl:grid-cols-[16.5rem_minmax(0,1fr)]">
       <nav
@@ -558,15 +577,9 @@ export function NeedsYou({
             </p>
           </div>
         )}
-        {first.length > 0 && (
-          <section aria-label={gt`Start here`} className="space-y-1">
-            <h2 className="flex items-center gap-2 pb-0.5 font-semibold">
-              <StarIcon className="size-4 text-primary" aria-hidden />
-              <T>Start here</T>
-            </h2>
-            {first.map(row)}
-          </section>
-        )}
+        {stoppedLeads && standstills}
+        {startHere}
+        {!stoppedLeads && standstills}
         {groupByNeed(rest).map((group) => {
           const { label, Icon, tint } = kinds[group.need];
           return (

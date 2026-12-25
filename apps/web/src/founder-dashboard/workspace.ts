@@ -40,7 +40,9 @@ import {
 import { readCheckouts, readSentReceipts, readSnoozes, type Checkout } from "./local";
 import {
   decisionPage,
+  findStandstill,
   isQuestionFile,
+  namedStandstills,
   planOperationReads,
   waitingQuestions,
   type Project,
@@ -434,12 +436,20 @@ function assembleFiles(
 }
 
 /** Questions waiting in the companies' files, for the board's button while the board is closed. */
-export const useQuestionCount = create<{ readonly count: number }>(() => ({ count: 0 }));
+export const useQuestionCount = create<{
+  readonly count: number;
+  /** How many of them something stands still for. */
+  readonly stopped: number;
+}>(() => ({ count: 0, stopped: 0 }));
 
-async function countQuestions(checkouts: readonly Checkout[]): Promise<number> {
+async function countQuestions(checkouts: readonly Checkout[]) {
   const found: Parameters<typeof waitingQuestions>[0][number][] = [];
+  // A company's checkouts are kept with the one to believe first in front.
+  const plans = new Map<string, string>();
   for (const { groupKey, vcs, ...checkout } of checkouts) {
     const project = checkout as unknown as Project;
+    const plan = plans.has(groupKey) ? null : await read(project, PLAN).catch(() => null);
+    if (plan) plans.set(groupKey, plan);
     const errors = new Set<string>();
     const paths = await listMatchingPaths(project, DECISIONS, QUESTION_FILE, errors);
     // What could not be read is not an empty desk.
@@ -451,7 +461,14 @@ async function countQuestions(checkouts: readonly Checkout[]): Promise<number> {
       }
     }
   }
-  return waitingQuestions(found, readSnoozes(), readSentReceipts()).length;
+  const named = namedStandstills([...plans].map(([groupKey, plan]) => ({ groupKey, plan })));
+  const waits = waitingQuestions(found, readSnoozes(), readSentReceipts());
+  return {
+    count: waits.length,
+    stopped: waits.filter(({ question, decision }) =>
+      findStandstill(decision, named.get(question), Date.now()),
+    ).length,
+  };
 }
 
 /** Keeps the count current every few minutes, so a new question shows before he opens the board. */
@@ -465,8 +482,8 @@ export function QuestionWatch() {
       );
       if (document.hidden || !checkouts.length) return;
       countQuestions(checkouts).then(
-        (count) => {
-          if (!stopped) useQuestionCount.setState({ count });
+        (counts) => {
+          if (!stopped) useQuestionCount.setState(counts);
         },
         // A machine that does not answer leaves the last count standing.
         () => {},

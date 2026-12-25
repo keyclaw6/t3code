@@ -45,6 +45,7 @@ import {
   mergeCompanyOverviews,
   mergeDecisions,
   mergeOutboundRows,
+  namedStandstills,
   mergePendingItems,
   operationPage,
   originThread,
@@ -1397,7 +1398,10 @@ describe("v2 decisions, live timers, blob receipts & provenance merge", () => {
       copy(answered, 3),
     ];
     const hidden = { [cardVersionKey("g-k", "d-errand", 1)]: now };
-    expect(waitingQuestions(inFiles, hidden, {})).toEqual(["g-k:d-due", "g-k:d-block-p1"]);
+    expect(waitingQuestions(inFiles, hidden, {}).map((held) => held.question)).toEqual([
+      "g-k:d-due",
+      "g-k:d-block-p1",
+    ]);
     // Two copies nobody can put in order are for the agents to repair, not for him to answer.
     expect(waitingQuestions([copy(dueSoon), copy(answered)], {}, {})).toEqual([]);
     expect(["decisions/README.md", "decisions/2026-12-24-keynote.md"].map(isQuestionFile)).toEqual([
@@ -1462,6 +1466,66 @@ describe("v2 decisions, live timers, blob receipts & provenance merge", () => {
       "d-block-p1",
       "d-block-p2",
     ]);
+
+    // What stands still because of him comes before everything: told after three days where the plan
+    // names it, after two weeks where only the question says so, and never while agents have the move.
+    const still = (id: string, readyAt: string, more: Record<string, unknown> = {}) =>
+      mkEntry(id, { blocks: `Work behind ${id}`, readyAt, ...more });
+    const plan = [
+      "## Bottlenecks",
+      "1. **Posts stand still:** all is ready. *Unblocks:* your answer to [them](../decisions/s-plan.md).",
+      "2. **Too soon to say:** asked now. *Unblocks:* your answer to [it](../decisions/s-new.md).",
+      "3. **The grid is full:** wait. *Unblocks (others):* a round, see [it](../decisions/s-others.md).",
+    ].join("\n");
+    const named = namedStandstills([{ groupKey: "g-k", plan }]);
+    const queueOf = (decisions: ReturnType<typeof mkEntry>[], at = now) =>
+      buildAttentionQueue({
+        spaces: [],
+        decisions,
+        pending: [],
+        tasksByEnv: {},
+        offlineEnvs: new Map(),
+        openTurns: [],
+        snoozes: {},
+        sentReceipts: {},
+        named,
+        now: at,
+      }).items.flatMap((i) => (i.kind === "decision" ? [i] : []));
+    const ids = (items: ReturnType<typeof queueOf>) => items.map((i) => i.entry.decision.id);
+    const waits = [
+      vat,
+      bareUrgent,
+      still("s-old", "2026-12-01T08:00:00Z"),
+      still("s-pieces", "2026-12-05T08:00:00Z", {
+        items: ["a", "b"].map((k) => ({ key: k, text: k, copy: "queue/q.md", heading: k })),
+      }),
+      still("s-plan", "2026-12-18T08:00:00Z"),
+      still("s-new", "2026-12-22T08:00:00Z"),
+      still("s-others", "2026-12-18T08:00:00Z"),
+      still("s-draft", "2026-12-01T08:00:00Z", { presented: 1, prepared: 2 }),
+      still("s-timer", "2026-12-01T08:00:00Z", { publishAt: "2026-12-23T08:00:00Z" }),
+      still("s-nothing", "2026-12-01T08:00:00Z", { blocks: undefined }),
+    ];
+    const blocked = queueOf(waits);
+    expect(blocked.filter((i) => i.stopped).map((i) => [i.entry.decision.id, i.stopped])).toEqual([
+      ["s-plan", { title: "Posts stand still", days: 4, named: true }],
+      ["s-pieces", { title: "Work behind s-pieces", days: 17, named: false }],
+      ["s-old", { title: "Work behind s-old", days: 21, named: false }],
+    ]);
+    expect(ids(blocked).slice(0, 4)).toEqual(["s-plan", "s-pieces", "s-old", "d-vat"]);
+    // The day before a deadline, the deadline goes first, in a short list too.
+    const eve = Date.parse("2026-12-27T09:00:00Z");
+    expect(ids(queueOf(waits, eve))[0]).toBe("d-vat");
+    const few = queueOf([bareUrgent, waits[2]!, vat], eve);
+    expect(few.map((i) => [i.entry.decision.id, i.first])).toEqual([
+      ["d-vat", true],
+      ["s-old", false],
+      ["d-bare-urgent", false],
+    ]);
+    // Opening the list changes nothing about its order.
+    for (const list of [blocked, few, queueOf(waits, eve)]) {
+      expect(ids(keepOrder(list.toReversed(), startVisit(list)))).toEqual(ids(list));
+    }
 
     // While he works down it, the list stays as he found it. Only what he answered is gone.
     const listed = (

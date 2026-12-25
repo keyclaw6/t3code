@@ -13,7 +13,13 @@ import {
 import type { ReactNode } from "react";
 import type { Workspace } from "./Dashboard";
 import { plainDisplayText } from "./decisions";
-import type { AttentionItem, AttentionReason, NeedKind } from "./scope";
+import {
+  finishedPieces,
+  type AttentionItem,
+  type AttentionReason,
+  type NeedKind,
+  type Standstill,
+} from "./scope";
 import { useDuration } from "./shared";
 
 type Item = AttentionItem<Workspace>;
@@ -60,9 +66,47 @@ export function waitingSince(item: Item): number | null {
   return item.readyMs === Number.MAX_SAFE_INTEGER ? null : item.readyMs;
 }
 
-/** The few to begin with, and the rest by kind. */
+type Stopped = Extract<Item, { kind: "decision" }> & { readonly stopped: Standstill };
+
+function isStopped(item: Item): item is Stopped {
+  return item.kind === "decision" && item.stopped !== null;
+}
+
+/** What stands still because of him, the few to begin with, and the rest by kind. */
 export function splitFirst(items: readonly Item[]) {
-  return { first: items.filter((item) => item.first), rest: items.filter((item) => !item.first) };
+  const others = items.filter((item) => !isStopped(item));
+  return {
+    stopped: items.filter(isStopped),
+    /** False while something due by tomorrow goes before it. */
+    stoppedLeads: items[0] !== undefined && isStopped(items[0]),
+    first: others.filter((item) => item.first),
+    rest: others.filter((item) => !item.first),
+  };
+}
+
+/** One square for each day it has stood still, red after two weeks. */
+export function StillDays({ days }: { days: number }) {
+  return (
+    <span aria-hidden className="flex flex-wrap gap-0.5">
+      {Array.from({ length: Math.min(days, 30) }, (_, day) => (
+        <span
+          key={day}
+          className={`h-3 w-1.5 rounded-xs ${day < 14 ? "bg-warning" : "bg-destructive"}`}
+        />
+      ))}
+    </span>
+  );
+}
+
+export function usePieces() {
+  const gt = useGT();
+  return (item: Item): string | null => {
+    const asks = item.kind === "decision" ? item.entry.decision.asks : [];
+    const finished = item.kind === "decision" ? finishedPieces(item.entry.decision) : 0;
+    const parts = finished || asks.length;
+    if (parts < 2) return null;
+    return finished ? gt`${{ n: parts }} pieces` : gt`${{ n: parts }} short questions`;
+  };
 }
 
 /** The second line of an item: its date when it has one, else how long it has waited. */
@@ -81,10 +125,7 @@ export function ItemFacts({
   const duration = useDuration();
   const due = useReasonLabel()(item.reason);
   const since = waitingSince(item);
-  // Finished pieces, as on the question itself. The small choices beside them are not pieces.
-  const asks = item.kind === "decision" ? item.entry.decision.asks : [];
-  const finished = asks.filter((ask) => ask.copy || ask.artifact || ask.images?.length).length;
-  const parts = finished || asks.length;
+  const pieces = usePieces()(item);
   return (
     <span className="mt-0.5 block text-xs text-muted-foreground">
       {due && (
@@ -94,8 +135,11 @@ export function ItemFacts({
       )}
       {[
         showCompany && item.companyName,
-        parts > 1 && (finished ? gt`${{ n: parts }} pieces` : gt`${{ n: parts }} short questions`),
-        !due && since !== null && duration(now - since),
+        pieces,
+        // The same count of days as beside its squares.
+        isStopped(item)
+          ? !due && gt`${{ n: item.stopped.days }} days`
+          : !due && since !== null && duration(now - since),
       ]
         .filter(Boolean)
         .map((part, index) => (

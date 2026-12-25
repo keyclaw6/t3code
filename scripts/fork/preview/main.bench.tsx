@@ -12,6 +12,7 @@ import {
 import { GTProvider, setLocale } from "gt-react";
 import { createRoot } from "react-dom/client";
 import Dashboard from "~/founder-dashboard/Dashboard";
+import { FounderButton } from "~/founder-dashboard/FounderButton";
 import { applyThemeCss } from "~/themeCss";
 import { applyThemePalette, installCustomTheme, parseThemeFile } from "~/themePalette";
 import { loadFixture } from "./mocks/fixture";
@@ -37,8 +38,36 @@ if (params.get("company") !== null) {
 await loadFixture();
 setLocale("en");
 
+function WithButton() {
+  return (
+    <>
+      <Dashboard />
+      <div
+        style={{
+          position: "fixed",
+          right: 24,
+          bottom: 96,
+          zIndex: 50,
+          background: "#000",
+          padding: 24,
+        }}
+      >
+        <FounderButton
+          close={() => {}}
+          item={({ icon, label }) => (
+            <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+              <span style={{ position: "relative", padding: 8 }}>{icon}</span>
+              {label}
+            </div>
+          )}
+        />
+      </div>
+    </>
+  );
+}
+
 const router = createRouter({
-  routeTree: createRootRoute({ component: Dashboard }),
+  routeTree: createRootRoute({ component: params.has("button") ? WithButton : Dashboard }),
   history: createMemoryHistory({ initialEntries: ["/"] }),
 });
 createRoot(document.getElementById("root")!).render(

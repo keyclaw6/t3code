@@ -59,7 +59,7 @@ import {
 } from "./decisions";
 import { ActingAs, Commentable, CommentButton, initialActor, QuoteNotes } from "./Feedback";
 import { readSeenTexts, recordSaid, recordSeenTexts, saveActor } from "./local";
-import { ItemMark, useReasonLabel, waitingSince } from "./needs";
+import { ItemMark, StillDays, useReasonLabel, waitingSince } from "./needs";
 import { resolveReplyRoute, type AttentionItem, type MergedDecisionEntry } from "./scope";
 import {
   CommitDiffPreview,
@@ -565,6 +565,7 @@ export function DecisionCard({
   }
 
   const since = item ? waitingSince(item) : null;
+  const stopped = item?.stopped ?? null;
   const due = item ? reasonLabel(item.reason) : null;
   const showPiece = (key: string) =>
     document
@@ -639,7 +640,9 @@ export function DecisionCard({
           <p className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-xs text-muted-foreground">
             {due && <span className="font-medium text-warning">{due} ·</span>}
             <span>{entry.companyName}</span>
-            {since !== null && <span>· {gt`waited ${{ time: duration(now - since) }}`}</span>}
+            {since !== null && !stopped && (
+              <span>· {gt`waited ${{ time: duration(now - since) }}`}</span>
+            )}
             {!answerable && (
               <span>
                 · <T>not asked yet</T>
@@ -713,6 +716,21 @@ export function DecisionCard({
           </Menu>
         </div>
       </header>
+
+      {stopped && (
+        <div className="mx-5 mb-5 flex flex-wrap items-center gap-x-4 gap-y-1.5 border-l-2 border-warning bg-warning/6 px-3 py-2">
+          <p className="min-w-0 flex-1">
+            <span className="font-semibold">
+              <T>You are the blocker:</T>
+            </span>{" "}
+            {stopped.title}
+          </p>
+          <span className="@max-2xl:hidden">
+            <StillDays days={stopped.days} />
+          </span>
+          <span className="font-semibold tabular-nums">{gt`${{ n: stopped.days }} days`}</span>
+        </div>
+      )}
 
       <Commentable
         className="grid gap-x-6 gap-y-5 px-5 pb-5 @2xl:grid-cols-[minmax(0,1fr)_17rem]"

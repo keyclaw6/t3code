@@ -1,5 +1,11 @@
 import { T, useGT } from "gt-react";
-import { ArrowRightIcon, CheckIcon, ChevronDownIcon, ExternalLinkIcon } from "lucide-react";
+import {
+  ArrowRightIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  ExternalLinkIcon,
+  OctagonPauseIcon,
+} from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
@@ -21,10 +27,25 @@ import {
 import type { Workspace } from "./Dashboard";
 import { parseThreeHorizonPlan } from "./decisions";
 import { CommentButton } from "./Feedback";
-import { groupByNeed, ItemFacts, ItemMark, itemTitle, splitFirst, useNeedKinds } from "./needs";
+import {
+  groupByNeed,
+  ItemFacts,
+  ItemMark,
+  itemTitle,
+  splitFirst,
+  StillDays,
+  useNeedKinds,
+  usePieces,
+  useReasonLabel,
+} from "./needs";
 import { MoverBadge, PictureView } from "./Pictures";
 import { parseAuthority } from "./records";
-import { selectActiveJobs, type AttentionItem, type CompanyPlanSummary } from "./scope";
+import {
+  finishedPieces,
+  selectActiveJobs,
+  type AttentionItem,
+  type CompanyPlanSummary,
+} from "./scope";
 import { clockTime, FounderMarkdown, muted, useDayLabel, useDuration, type Thread } from "./shared";
 
 type Plan = CompanyPlanSummary<Workspace>;
@@ -94,6 +115,100 @@ export function Section({
   );
 }
 
+/** How many standstills are shown before he asks for the rest. */
+const STOPPED_SHOWN = 3;
+
+/** Work that moves again only when he answers. Absent on a good day. */
+function Standstills({
+  items,
+  leads,
+  showCompany,
+  onOpen,
+}: {
+  items: ReturnType<typeof splitFirst>["stopped"];
+  /** Whether this is where he begins, or something due by tomorrow stands above it. */
+  leads: boolean;
+  showCompany: boolean;
+  onOpen: (key: string) => void;
+}) {
+  const gt = useGT();
+  const pieces = usePieces();
+  const reason = useReasonLabel();
+  const [all, setAll] = useState(false);
+  if (items.length === 0) return null;
+  const more = items.length - STOPPED_SHOWN;
+  return (
+    <section
+      aria-label={gt`You are the blocker`}
+      className="rounded-xl border border-warning/60 bg-warning/6"
+    >
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 pt-3.5 pb-2.5">
+        <h2 className="flex items-center gap-2 text-lg font-semibold tracking-tight">
+          <OctagonPauseIcon className="size-5 text-warning" aria-hidden />
+          <T>You are the blocker</T>
+        </h2>
+        <p className="text-muted-foreground @max-2xl:order-1 @max-2xl:basis-full">
+          {items.length === 1
+            ? gt`1 thing stands still`
+            : gt`${{ n: items.length }} things stand still`}
+        </p>
+        {leads && (
+          <Button className="ml-auto" onClick={() => onOpen(items[0]!.key)}>
+            <T>Begin</T>
+            <ArrowRightIcon />
+          </Button>
+        )}
+      </div>
+      <ul>
+        {(all ? items : items.slice(0, STOPPED_SHOWN)).map((item) => (
+          <li key={item.key} data-company={item.groupKey} data-about={item.stopped.title}>
+            <button
+              type="button"
+              onClick={() => onOpen(item.key)}
+              className="group flex w-full items-center gap-x-4 border-t border-warning/25 px-4 py-2.5 text-left hover:bg-warning/8"
+            >
+              <span className="min-w-0 flex-1">
+                <span className="block text-base leading-snug font-semibold">
+                  {item.stopped.title}
+                </span>
+                <span className="block text-xs text-muted-foreground">
+                  {[
+                    showCompany && item.companyName,
+                    finishedPieces(item.entry.decision) > 1
+                      ? gt`${{ pieces: pieces(item)! }}, one answer`
+                      : pieces(item),
+                    reason(item.reason),
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </span>
+              </span>
+              <span className="hidden w-60 shrink-0 @2xl:block">
+                <StillDays days={item.stopped.days} />
+              </span>
+              <span className="w-16 shrink-0 text-right font-semibold tabular-nums">
+                {gt`${{ n: item.stopped.days }} days`}
+              </span>
+              <ArrowRightIcon
+                className="size-4 shrink-0 text-muted-foreground group-hover:text-foreground"
+                aria-hidden
+              />
+            </button>
+          </li>
+        ))}
+      </ul>
+      {more > 0 && (
+        <div className="border-t border-warning/25 px-2 py-1.5">
+          <Button size="sm" variant="ghost-muted" aria-expanded={all} onClick={() => setAll(!all)}>
+            {all ? gt`Show fewer` : gt`Show ${{ n: more }} more`}
+            <ChevronDownIcon className={all ? "rotate-180" : ""} />
+          </Button>
+        </div>
+      )}
+    </section>
+  );
+}
+
 /** What to begin with, as cards. A short list is shown whole, a long one names the rest by kind. */
 function StartHere({
   items,
@@ -110,23 +225,33 @@ function StartHere({
 }) {
   const gt = useGT();
   const kinds = useNeedKinds();
-  const { first, rest } = splitFirst(items);
+  const { stopped, stoppedLeads: after, first, rest } = splitFirst(items);
   const cards = first.length ? first : rest;
   const groups = first.length ? groupByNeed(rest) : [];
+  // With nothing else to do, the standstills are the whole beginning.
+  if (stopped.length > 0 && cards.length === 0 && elsewhere.length === 0) return null;
   return (
     <section className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
         <div className="min-w-0">
           <h1 className="text-2xl font-semibold tracking-tight text-balance">
-            {items.length === 0
-              ? elsewhere.length > 0
-                ? gt`Nothing waits for you here`
-                : gt`Nothing needs you`
+            {cards.length === 0
+              ? stopped.length > 0
+                ? gt`Nothing else waits for you here`
+                : elsewhere.length > 0
+                  ? gt`Nothing waits for you here`
+                  : gt`Nothing needs you`
               : first.length
-                ? gt`Start with these ${{ n: first.length }}`
-                : items.length === 1
-                  ? gt`1 thing needs you`
-                  : gt`${{ n: items.length }} things need you`}
+                ? after
+                  ? gt`Then these ${{ n: first.length }}`
+                  : gt`Start with these ${{ n: first.length }}`
+                : cards.length === 1
+                  ? stopped.length > 0
+                    ? gt`1 more thing needs you`
+                    : gt`1 thing needs you`
+                  : stopped.length > 0
+                    ? gt`${{ n: cards.length }} more things need you`
+                    : gt`${{ n: cards.length }} things need you`}
           </h1>
           {elsewhere.length > 0 && (
             <p className="mt-0.5 flex flex-wrap gap-x-4 text-muted-foreground">
@@ -136,7 +261,7 @@ function StartHere({
             </p>
           )}
         </div>
-        {cards[0] && (
+        {cards[0] && !after && (
           <Button size="lg" onClick={() => onOpen(cards[0]!.key)}>
             <T>Begin</T>
             <ArrowRightIcon />
@@ -175,7 +300,7 @@ function StartHere({
       )}
       {groups.length > 0 && (
         <div className="flex flex-wrap items-center gap-2">
-          <span className="mr-1 text-muted-foreground">{gt`Then ${{ n: rest.length }} more:`}</span>
+          <span className="mr-1 text-muted-foreground">{gt`And ${{ n: rest.length }} more:`}</span>
           {groups.map((group) => {
             const { label, Icon, tint } = kinds[group.need];
             return (
@@ -732,8 +857,13 @@ export function Overview({
   onPast: () => void;
 }) {
   const plan = focused ? plans[0] : undefined;
+  const { stopped, stoppedLeads } = splitFirst(items);
+  const standstills = (
+    <Standstills items={stopped} leads={stoppedLeads} showCompany={!focused} onOpen={onOpenItem} />
+  );
   return (
     <div className="space-y-9">
+      {stoppedLeads && standstills}
       <StartHere
         items={items}
         elsewhere={asksElsewhere(plans)}
@@ -741,6 +871,7 @@ export function Overview({
         now={now}
         onOpen={onOpenItem}
       />
+      {!stoppedLeads && standstills}
 
       {plan ? (
         <CompanyOverview

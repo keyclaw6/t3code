@@ -61,6 +61,7 @@ import {
   mergeDecisions,
   mergeOutboundRows,
   mergePendingItems,
+  namedStandstills,
   selectThreads,
   startVisit,
   waiting,
@@ -305,6 +306,8 @@ export default function Dashboard() {
   const mine = (row: { readonly groupKey: string }) => !focused || row.groupKey === effectiveFocus;
   const spaces = allSpaces.filter(mine);
   const decisions = allDecisions.filter(mine);
+  const allPlans = mergeCompanyPlans(allSpaces);
+  const named = namedStandstills(allPlans);
   // One queue feeds every count, so the switcher, the tab and the pages always agree.
   const queueFor = (spaces: Workspace[], decisions: typeof allDecisions) =>
     buildAttentionQueue({
@@ -316,6 +319,7 @@ export default function Dashboard() {
       openTurns: openTurns.filter((turn) => spaces.includes(turn.space)),
       snoozes,
       sentReceipts,
+      named,
       now,
     });
   const globalQueue = queueFor(allSpaces, allDecisions);
@@ -327,7 +331,9 @@ export default function Dashboard() {
     setVisits((old) => ({ ...old, [effectiveFocus]: startVisit(queue.items) }));
   }
   // The button shows the same number once the board is closed.
-  const questionCount = globalQueue.items.filter((item) => item.kind === "decision").length;
+  const questionItems = globalQueue.items.filter((item) => item.kind === "decision");
+  const questionCount = questionItems.length;
+  const stoppedCount = questionItems.filter((item) => item.stopped).length;
   // A question that could not be read is not one less.
   const counted = allSpaces.every(
     ({ files }) => files && !files.errors.some((path) => /^decisions\b/.test(path)),
@@ -344,10 +350,10 @@ export default function Dashboard() {
   useEffect(() => {
     if (!read) return;
     writeCheckouts(JSON.parse(checkouts));
-    if (counted) useQuestionCount.setState({ count: questionCount });
-  }, [read, counted, checkouts, questionCount]);
+    if (counted) useQuestionCount.setState({ count: questionCount, stopped: stoppedCount });
+  }, [read, counted, checkouts, questionCount, stoppedCount]);
   const desk = visit ? { ...queue, items: keepOrder(queue.items, visit) } : queue;
-  const plans = mergeCompanyPlans(spaces);
+  const plans = allPlans.filter(mine);
   // Company is about one company, so it only exists once one is picked.
   const current: View = view === "company" && !focused ? "overview" : view;
   const past =

@@ -129,6 +129,11 @@ Both read the same golden cases (`core/tools/fixtures/decisions-fixtures.json`).
 `board.ts` holds the reading rules without React (tests: `board.test.ts`); `scope.ts` the queue.
 Rules worth keeping:
 
+- He is the blocker (`findStandstill` in `scope.ts`) when work stands still until he acts: after 3 days
+  where the plan names him and links the question, after 14 where only the question's `blocks` says so,
+  never while agents hold a newer unsent version or a timer runs. These come before everything but what
+  is due by tomorrow: a panel on Overview, a group in Needs you, a strip on the question, and their
+  number in red on the sidebar button. Keep it rare, or he learns to look past it.
 - What to begin with (`buildAttentionQueue`): a date within seven days, then an agent that has stopped,
   then the company's own ranking, then other dates, then age. Only a long list needs a beginning.
 - The reason is the question's `## Why`. Evidence, numbers and the raw record are the agents' notes.
@@ -147,7 +152,8 @@ The real components on this machine's company files and thread lists, with every
 python3 scripts/fork/preview/fixture.py ~/Projects/klarkladde ~/zynexbot  # company roots, once a day
 (cd apps/web && node ../../scripts/fork/preview/serve.bench.mjs)
 # http://127.0.0.1:5799/board?theme=<name in ~/.t3/userdata/themes>&accent=<hex>&company=<project id>
-# &open=<thread title> shows that conversation as waiting for him, &fail makes every send fail.
+# &open=<thread title> shows that conversation as waiting for him, &fail makes every send fail,
+# &button draws the sidebar button in the corner.
 ```
 
 ## What is live

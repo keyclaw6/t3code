@@ -104,6 +104,8 @@ export const TextFieldSpeechControls = () => (
   </button>
 );
 // ~/components/ui/sidebar
+export const useSidebarMobile = () => ({ isMobile: false, setOpenMobile: () => {} });
+
 export const SidebarInset = ({
   className,
   children,
