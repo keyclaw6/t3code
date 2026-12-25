@@ -153,6 +153,13 @@ Rules worth keeping:
   repair. It sits under the list with one click to ask for it, not in his queue.
 - A routine that is switched off is a choice, not a warning. Only a failed one is shown as a fault.
 
+### Not decided, and not tried
+
+Ideas he has seen and not answered (25 December 2026); build none of them unasked: handing a question to
+Søren with one click, the board on his phone, a picture attached to a comment. He rejected a page for each
+meeting. The microphone has not been tried on the MacBook, and the board there has been started, not
+clicked through.
+
 ### Preview the board
 
 The real components on this machine's company files and thread lists, with every send recorded on
