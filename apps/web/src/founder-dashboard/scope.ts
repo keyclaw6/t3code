@@ -164,14 +164,33 @@ export function namedStandstills(
   );
 }
 
+/**
+ * When he was asked for the piece that has waited longest for him, or null when none does or nobody
+ * wrote when. His answer starts a piece again, a rewrite he never asked for does not. `_waiting` in the
+ * core's `tools/board.py` counts the same way.
+ */
+function waitsSince(decision: ParsedDecision): number | null {
+  const pieces = decision.asks.flatMap((ask) => {
+    const answers = decision.reviews.filter((review) => !review.item || review.item === ask.key);
+    if (answers.some((review) => review.version >= decision.version)) return [];
+    const days = [decision.since, ask.since].map((day) => Date.parse(`${day}T12:00:00`));
+    const moments = [decision.readyAt ?? "", ...answers.map((review) => review.at)].map(Date.parse);
+    return [Math.max(...[...moments, ...days].filter(Number.isFinite))];
+  });
+  const oldest = Math.min(...pieces);
+  return Number.isFinite(oldest) ? oldest : null;
+}
+
 export function findStandstill(
   decision: ParsedDecision,
   named: string | undefined,
   now: number,
 ): Standstill | null {
   // With a newer version unsent the agents have the next move, and what goes out by itself moves.
-  if (decision.draft || decision.publishAt || !decision.readyAt) return null;
-  const days = -dayOffset(Date.parse(decision.readyAt), now);
+  if (decision.draft || decision.publishAt) return null;
+  const since = waitsSince(decision);
+  if (since === null) return null;
+  const days = -dayOffset(since, now);
   if (named && days >= NAMED_STILL_DAYS) return { title: named, days, named: true };
   return decision.blocks && days >= STILL_DAYS
     ? { title: plainDisplayText(decision.blocks), days, named: false }
@@ -1135,7 +1154,6 @@ export function buildAttentionQueue<
             : "decide";
     const reason = deadlineMs !== null ? dueAttentionReason(deadlineMs, input.now) : null;
 
-    const readyMsRaw = entry.decision.readyAt ? Date.parse(entry.decision.readyAt) : NaN;
     items.push({
       kind: "decision",
       key: `decision:${entry.groupKey}:${entry.decision.id}`,
@@ -1145,7 +1163,7 @@ export function buildAttentionQueue<
       first: false,
       urgent: dueSoon,
       deadlineMs,
-      readyMs: Number.isFinite(readyMsRaw) ? readyMsRaw : Number.MAX_SAFE_INTEGER,
+      readyMs: waitsSince(entry.decision) ?? Number.MAX_SAFE_INTEGER,
       priority: entry.decision.priority,
       reason,
       entry,

@@ -141,6 +141,9 @@ Rules worth keeping:
   is due by tomorrow: a panel on Overview, a group in Needs you, a strip on the question, and their
   number in red on the sidebar button. Keep it rare, or he learns to look past it. The core's
   `tools/board.py --due` has the same rule, for the one message the lead sends about each (`told`).
+- He has waited since the last time a piece came before him without his answer (`waitsSince`): the latest
+  of `readyAt`, his last answer to it and an optional day `since`. `board.py` counts the same way, and
+  both test files hold the same cases; the days on a card, the order by age and the red count follow it.
 - What to begin with (`buildAttentionQueue`): a date within seven days, then an agent that has stopped,
   then the company's own ranking, then other dates, then age. Only a long list needs a beginning.
 - The reason is the question's `## Why`. Evidence, numbers and the raw record are the agents' notes.

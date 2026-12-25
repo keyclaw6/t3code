@@ -85,6 +85,8 @@ export interface DecisionAsk {
   /** When it goes out, in the agents' words, such as "Mon 4 Jan". */
   readonly when?: string | undefined;
   readonly link?: string | undefined;
+  /** YYYY-MM-DD, as on the question itself. */
+  readonly since?: string | undefined;
 }
 
 export interface DecisionDraftSummary {
@@ -160,6 +162,8 @@ export interface ParsedDecision {
   readonly reversibility: "reversible" | "compensatable" | "irreversible" | null;
   readonly onTimeout: "hold" | "auto_approve" | null;
   readonly readyAt: string | null;
+  /** YYYY-MM-DD, when he was asked later than `readyAt`, or later than his last answer. */
+  readonly since?: string | undefined;
   readonly reviewAvailableAt: string | null;
   readonly publishAt: string | null;
   readonly validUntil: string | null;
@@ -374,6 +378,7 @@ const JsonItemSchema = Schema.Struct({
   artifact: Schema.optional(JsonArtifactSchema),
   when: optionalText,
   link: optionalText,
+  since: optionalText,
 });
 
 const JsonDecisionMetaSchema = Schema.Struct({
@@ -408,6 +413,7 @@ const JsonDecisionMetaSchema = Schema.Struct({
   reversibility: Schema.optional(Schema.Literals(["reversible", "compensatable", "irreversible"])),
   onTimeout: Schema.optional(Schema.Literals(["hold", "auto_approve"])),
   readyAt: optionalText,
+  since: optionalText,
   reviewAvailableAt: optionalText,
   publishAt: optionalText,
   validUntil: optionalText,
@@ -962,6 +968,7 @@ function parseV2Decision(
         artifact: item.artifact,
         when: item.when,
         link: item.link && /^https:\/\//i.test(item.link) ? item.link : undefined,
+        since: item.since,
       });
     }
   } else {
@@ -1089,6 +1096,7 @@ function parseV2Decision(
     reversibility: meta.reversibility ?? null,
     onTimeout: meta.onTimeout ?? null,
     readyAt: meta.readyAt ?? null,
+    since: meta.since,
     reviewAvailableAt: meta.reviewAvailableAt ?? null,
     publishAt: meta.publishAt ?? null,
     validUntil: meta.validUntil ?? null,

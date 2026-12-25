@@ -1527,6 +1527,45 @@ describe("v2 decisions, live timers, blob receipts & provenance merge", () => {
       expect(ids(keepOrder(list.toReversed(), startVisit(list)))).toEqual(ids(list));
     }
 
+    // Counted from what he has not answered. `test_board.py` in the core holds the same cases.
+    const pieces = ["a", "b"].map((key) => ({ key, text: key }));
+    const answer = (day: string, item?: string, version = 1) => ({
+      version,
+      ...(item ? { item } : {}),
+      outcome: "edited",
+      by: "Kristian Bilstrup",
+      at: `${day}T12:00:00Z`,
+    });
+    const daysOf = (more: Record<string, unknown>) =>
+      queueOf(
+        [still("s-days", "2026-12-01T12:00:00Z", more)],
+        Date.parse("2026-12-31T12:00:00Z"),
+      )[0]!.stopped?.days ?? null;
+    expect(daysOf({})).toBe(30);
+    expect(daysOf({ presented: 3 })).toBe(30);
+    expect(daysOf({ since: "2026-12-11" })).toBe(20);
+    expect(daysOf({ presented: 2, reviews: [answer("2026-12-09")] })).toBe(22);
+    const slow = { presented: 2, since: "2026-12-14", reviews: [answer("2026-12-09")] };
+    expect(daysOf(slow)).toBe(17);
+    expect(daysOf({ reviews: [answer("2026-12-09")] })).toBeNull();
+    expect(daysOf({ presented: 2, reviews: [answer("2026-12-09", "main")] })).toBe(22);
+    expect(daysOf({ presented: 2, reviews: [answer("2026-11-28")] })).toBe(30);
+    const some = [answer("2026-12-09", "b")];
+    expect(daysOf({ presented: 2, items: pieces, reviews: some })).toBe(30);
+    const both = [answer("2026-12-09", "a"), answer("2026-12-11", "b")];
+    expect(daysOf({ presented: 2, items: pieces, reviews: both })).toBe(22);
+    expect(daysOf({ items: pieces, reviews: some })).toBe(30);
+    expect(daysOf({ presented: 2, items: pieces, reviews: [answer("2026-12-10")] })).toBe(21);
+    const added = pieces.map((piece) => ({ ...piece, since: "2026-12-12" }));
+    expect(daysOf({ presented: 2, items: added, reviews: [answer("2026-12-09", "old")] })).toBe(19);
+
+    // The card says "waited …" from the same moment, long before anything stands still.
+    const roche = still("s-roche", "2026-12-19T12:00:00Z", {
+      presented: 2,
+      reviews: [answer("2026-12-25")],
+    });
+    expect(queueOf([roche])[0]!.readyMs).toBe(Date.parse("2026-12-25T12:00:00Z"));
+
     // While he works down it, the list stays as he found it. Only what he answered is gone.
     const listed = (
       key: string,

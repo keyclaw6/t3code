@@ -835,6 +835,8 @@ describe("whose turn it is, and what happened", () => {
       decisions: [
         decision(home, "calendar", { status: "decided", expected, turnedOut }),
         decision(home, "guide", { status: "decided", expected }),
+        // A campaign is looked at on its day, also while a piece of it still waits for him.
+        decision(home, "campaign", { status: "waiting for the board", expected, turnedOut }),
       ],
       outbound: [],
       said: [],
@@ -843,7 +845,10 @@ describe("whose turn it is, and what happened", () => {
       days
         .flatMap((day) => day.entries)
         .map((e) => [e.kind, e.title, e.note, dayOffset(e.at, now)]),
-    ).toEqual([["checked", "calendar", "12 visitors.", -2]]);
+    ).toEqual([
+      ["checked", "calendar", "12 visitors.", -2],
+      ["checked", "campaign", "12 visitors.", -2],
+    ]);
   });
 
   it("shows only what is known to have gone out, and what came of an answer", () => {
