@@ -244,9 +244,13 @@ function StartHere({
                   ? gt`Nothing waits for you here`
                   : gt`Nothing needs you`
               : first.length
-                ? after
-                  ? gt`Then these ${{ n: first.length }}`
-                  : gt`Start with these ${{ n: first.length }}`
+                ? first.length === 1
+                  ? after
+                    ? gt`Then this`
+                    : gt`Start with this`
+                  : after
+                    ? gt`Then these ${{ n: first.length }}`
+                    : gt`Start with these ${{ n: first.length }}`
                 : cards.length === 1
                   ? stopped.length > 0
                     ? gt`1 more thing needs you`
