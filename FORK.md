@@ -256,7 +256,7 @@ new entries in the fork directory. `build-linux.sh` calls `pnpm dist:desktop:lin
 On rolling Arch with glibc newer than 2.39 it uses `curl`, `sha256sum` and
 `dpkg-deb` to stage two pinned Ubuntu 24.04 packages in a disposable compiler
 sysroot. Nothing is installed system-wide. This keeps the upstream ELF ceiling
-intact for rebuilt node-pty. If the mirror rotates the packages, refresh the
+intact for rebuilt node-pty. They come from Launchpad, which keeps every version. To move on, refresh the
 pins and hashes together or build on Ubuntu 24.04. Upstream's build can
 regenerate `apps/desktop/src/preview/AnnotationStyles.generated.ts`; inspect
 that change and keep unrelated generated drift out of the fork.

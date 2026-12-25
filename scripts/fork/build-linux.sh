@@ -9,8 +9,9 @@ mkdir -p "$TMPDIR"
 if [[ $(getconf GNU_LIBC_VERSION | sort -V - <(echo 'glibc 2.39') | tail -1) != 'glibc 2.39' ]]; then
   root=$(mktemp -d)
   trap 'rm -rf -- "$root"' EXIT
+  # Launchpad keeps every version; the mirrors drop one as soon as the next is out.
   for pkg in libc6 libc6-dev; do
-    curl -fsSL --retry 2 "https://mirrors.edge.kernel.org/ubuntu/pool/main/g/glibc/${pkg}_2.39-0ubuntu8.13_amd64.deb" -o "$root/$pkg.deb"
+    curl -fsSL --retry 2 "https://launchpad.net/ubuntu/+archive/primary/+files/${pkg}_2.39-0ubuntu8.13_amd64.deb" -o "$root/$pkg.deb"
   done
   (
     cd "$root"
