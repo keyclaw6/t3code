@@ -273,7 +273,11 @@ import { onNavigationBlocked } from "../lib/navigationBlockers";
 import { restoreFocusOnThreadReenter } from "../lib/terminalFocus";
 import { SidebarThreadHeader } from "./sidebar/SidebarThreadHeader";
 import { splitAutonomous } from "../founder-dashboard/autonomous";
-import { AutonomousShelf, useAutonomousShelf } from "../founder-dashboard/AutonomousShelf";
+import {
+  AutonomousShelf,
+  autonomousShelfView,
+  useAutonomousShelfState,
+} from "../founder-dashboard/AutonomousShelf";
 import { useFounderMenu } from "../founder-dashboard/FounderButton";
 import { SidebarProjectScopeMenu } from "./sidebar/SidebarProjectScopeMenu";
 import {
@@ -606,11 +610,7 @@ function useSidebarThreads(input: {
       clockKey: `${snoozeWakeClock}:${inboxReturnsVersion}`,
     }),
   );
-  const autonomousShelf = useAutonomousShelf({
-    open: partition.autonomousThreads,
-    finished: partition.finishedAutonomousThreads,
-    isRoute: (thread) => threadShellKey(thread) === routeRowThreadKey,
-  });
+  const autonomousState = useAutonomousShelfState();
 
   const { pinnedThreads, activeThreads, workingThreads, snoozedThreads, settledThreads } =
     partition;
@@ -620,8 +620,17 @@ function useSidebarThreads(input: {
       environmentIds: [...serverConfigs.keys()],
       scopedProjectKeys,
     }),
-    expanded: settledShelfExpanded,
+    expanded: settledShelfExpanded || autonomousState.limit > 0,
     visibleCount: settledVisibleCount,
+  });
+  const olderSettledCount = olderSettledShelf.unloadedCount(partition.visibleThreads);
+  const autonomousShelf = autonomousShelfView({
+    state: autonomousState,
+    open: partition.autonomousThreads,
+    finished: partition.finishedAutonomousThreads,
+    isListed: olderSettledShelf.isListed,
+    isRoute: (thread) => threadShellKey(thread) === routeRowThreadKey,
+    older: { ...olderSettledShelf, count: olderSettledCount },
   });
   const shelves = deriveThreadListShelves({
     workingThreads,
@@ -634,13 +643,18 @@ function useSidebarThreads(input: {
     parkedRouteThreadKey: shelfRouteThreadKey,
     settledLimit: settledVisibleCount,
     isListedSettled: olderSettledShelf.isListed,
-    unloadedSettledCount: olderSettledShelf.unloadedCount(partition.visibleThreads),
+    unloadedSettledCount: olderSettledCount,
   });
+  // Both shelves fill from the same older pages, so either one that is short asks for the next.
+  const wantsOlderSettled =
+    (settledShelfExpanded && shelves.listedSettledThreads.length < settledVisibleCount) ||
+    autonomousShelf.short;
   const olderSettledFailed = useOlderSettledShelfGrowth(
-    olderSettledShelf,
-    shelves.listedSettledThreads,
+    { ...olderSettledShelf, visibleCount: wantsOlderSettled ? 1 : 0 },
+    EMPTY_THREADS,
   );
   const {
+    settledCount,
     hiddenSettledCount,
     renderedSettledThreads,
     visibleSnoozedThreads,
@@ -708,8 +722,9 @@ function useSidebarThreads(input: {
           ],
     autonomousShelf,
     settledVisibleCount,
-    // The older ones a server has not sent yet are mostly the agents', so they are not counted as his.
-    settledCount: settledThreads.length,
+    settledCount,
+    // The older ones a server has not sent are his and the agents' alike, so their number is not his.
+    settledLabelCount: olderSettledCount > 0 ? "" : settledThreads.length,
     olderSettledShelf,
     olderSettledFailed,
     hiddenSettledCount,
@@ -1487,6 +1502,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     autonomousShelf,
     settledVisibleCount,
     settledCount,
+    settledLabelCount,
     olderSettledShelf,
     olderSettledFailed,
     hiddenSettledCount,
@@ -2475,6 +2491,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     showThreadList &&
     draftIds.length === 0 &&
     !hasProjectFolders &&
+    autonomousShelf.empty &&
     pinnedThreads.length + activeThreads.length + workingThreads.length + snoozedThreads.length ===
       0 &&
     (settledCount === 0 || scopedProjectGroups.length > 0);
@@ -4453,7 +4470,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                 workingThreads.length + snoozedThreads.length === 0 && "mt-auto",
                               )}
                               label={gt({ context: "sidebar section" })`Settled`}
-                              count={settledCount}
+                              count={settledLabelCount}
                               dragging={from !== null}
                               isDropTarget={dragTargetSection === "settled"}
                               toggle={{

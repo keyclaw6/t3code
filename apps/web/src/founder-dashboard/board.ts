@@ -359,8 +359,11 @@ export function parseHappened(contents: string): HappenedLine[] {
   });
 }
 
-/** `result`: a plain line an agent wrote for him. `finished`: a bare agent run, named by its thread. */
-export type PastKind = "decided" | "out" | "result" | "finished" | "said" | "checked";
+/**
+ * `result`: a plain line an agent wrote for him. `finished`: a bare agent run, named by its thread.
+ * `released`: his answer was not waited for, because the timer he allowed ran out.
+ */
+export type PastKind = "decided" | "released" | "out" | "result" | "finished" | "said" | "checked";
 
 export interface PastEntry<TSpace, TThread> {
   readonly key: string;
@@ -493,6 +496,22 @@ export function buildPast<
         companyName: entry.companyName,
         title: plainDisplayText(decision.title),
         note: plainDisplayText(decision.turnedOut.text),
+        outcome: null,
+        space: entry.space,
+        thread: entry.thread as EnvironmentThreadShell | undefined,
+        decision: entry as unknown as MergedDecisionEntry<never>,
+      });
+    }
+    const released = Date.parse(decision.autoApproved?.at ?? "");
+    if (Number.isFinite(released)) {
+      entries.push({
+        key: `released:${entry.groupKey}:${decision.id}`,
+        kind: "released",
+        at: released,
+        groupKey: entry.groupKey,
+        companyName: entry.companyName,
+        title: plainDisplayText(decision.title),
+        note: null,
         outcome: null,
         space: entry.space,
         thread: entry.thread as EnvironmentThreadShell | undefined,

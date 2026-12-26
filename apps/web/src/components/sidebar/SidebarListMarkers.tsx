@@ -114,7 +114,7 @@ export function SidebarSectionHeader(props: {
   marker: "working-header" | "snoozed-header" | "settled-header";
   label: string;
   /** A muted trailing count. */
-  count: number;
+  count: number | string;
   className?: string;
   dragging?: boolean;
   isDropTarget?: boolean;

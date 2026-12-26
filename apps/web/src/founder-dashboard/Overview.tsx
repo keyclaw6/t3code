@@ -83,7 +83,9 @@ export type PlanFacts = ReturnType<typeof readPlan>;
 
 /** Something achieved, told in words he can use. A bare agent run says only that one ran. */
 function isAchievement(entry: Entry): boolean {
-  return !entry.counted && (entry.kind === "result" || entry.kind === "out");
+  return (
+    !entry.counted && (entry.kind === "result" || entry.kind === "out" || entry.kind === "released")
+  );
 }
 
 export function Section({
@@ -793,7 +795,9 @@ function CompanyOverview({
                     <span className="line-clamp-2">
                       {entry.mail && entry.row?.operation
                         ? gt`Email sent: ${{ subject: entry.title }}`
-                        : entry.title}
+                        : entry.kind === "released"
+                          ? gt`Released without you: ${{ what: entry.title }}`
+                          : entry.title}
                       {isNew(entry) && (
                         <Badge variant="info" size="sm" className="ml-2">
                           <T>New</T>
@@ -899,7 +903,11 @@ function CompanyCard({
             <T>Latest</T>
           </dt>
           <dd className="line-clamp-2 min-w-0">
-            {last ? last.title : gt`No results written down yet`}
+            {!last
+              ? gt`No results written down yet`
+              : last.kind === "released"
+                ? gt`Released without you: ${{ what: last.title }}`
+                : last.title}
             {last && (
               <span className="text-muted-foreground">
                 {" "}

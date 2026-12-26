@@ -10,37 +10,63 @@ import { stoppedForHim } from "./autonomous";
 
 const FINISHED_PAGE = 25;
 
-/**
- * What the shelf lists. Closed, it shows only a thread that has stopped for him and the one he has
- * open. Finished runs wait behind their own line, so opening the shelf shows what goes on now.
- */
-export function useAutonomousShelf(input: {
-  readonly open: readonly EnvironmentThreadShell[];
-  readonly finished: readonly EnvironmentThreadShell[];
-  readonly isRoute: (thread: EnvironmentThreadShell) => boolean;
-}) {
+/** Whether the shelf is open, and how many finished runs he has asked to see. */
+export function useAutonomousShelfState() {
   const [expanded, setExpanded] = useLocalStorage(
     "t3code:sidebar:autonomous-expanded",
     false,
     Schema.Boolean,
   );
   const [limit, setLimit] = useState(0);
-  const shown = expanded ? limit : 0;
   return {
-    count: input.open.length,
-    empty: input.open.length + input.finished.length === 0,
-    stopped: input.open.filter(stoppedForHim).length,
     expanded,
+    limit: expanded ? limit : 0,
     toggle: () => {
       setExpanded((value) => !value);
       setLimit(0);
     },
-    open: expanded
+    showMore: () => setLimit((value) => value + FINISHED_PAGE),
+  };
+}
+
+/**
+ * What the shelf lists. Closed, it shows only a thread that has stopped for him and the one he has
+ * open. Finished runs wait behind their own line, so opening the shelf shows what goes on now.
+ */
+export function autonomousShelfView(input: {
+  readonly state: ReturnType<typeof useAutonomousShelfState>;
+  readonly open: readonly EnvironmentThreadShell[];
+  readonly finished: readonly EnvironmentThreadShell[];
+  /** Finished ones are listed only as far as every server's have been read. */
+  readonly isListed: (thread: EnvironmentThreadShell) => boolean;
+  readonly isRoute: (thread: EnvironmentThreadShell) => boolean;
+  /** Settled threads the servers still hold back, his and the agents' alike. */
+  readonly older: { readonly count: number; readonly loading: boolean; readonly retry: () => void };
+}) {
+  const { state, older } = input;
+  const listed = input.finished.filter(input.isListed);
+  const shown = new Set(listed.slice(0, state.limit));
+  const finished = input.finished.filter((thread) => shown.has(thread) || input.isRoute(thread));
+  const short = listed.length < state.limit;
+  return {
+    ...state,
+    count: input.open.length,
+    empty: input.open.length + input.finished.length === 0,
+    stopped: input.open.filter(stoppedForHim).length,
+    open: state.expanded
       ? input.open
       : input.open.filter((thread) => stoppedForHim(thread) || input.isRoute(thread)),
-    finished: input.finished.filter((thread, index) => index < shown || input.isRoute(thread)),
-    more: expanded ? Math.max(0, input.finished.length - shown) : 0,
-    showMore: () => setLimit((value) => value + FINISHED_PAGE),
+    finished,
+    more: state.expanded ? input.finished.length - finished.length + older.count : 0,
+    /** Fewer finished runs than he asked for, so the next older page is needed. */
+    short,
+    loading: older.loading && short,
+    showMore: () => {
+      if (older.loading) return;
+      // Reads a page again that could not be read.
+      older.retry();
+      if (!short || older.count === 0) state.showMore();
+    },
   };
 }
 
@@ -50,7 +76,7 @@ export function AutonomousShelf({
   renderRow,
   moreClassName,
 }: {
-  shelf: ReturnType<typeof useAutonomousShelf>;
+  shelf: ReturnType<typeof autonomousShelfView>;
   /** Nothing can be dropped here, and the Settled hint needs the room while a row is dragged. */
   dragging: boolean;
   renderRow: (thread: EnvironmentThreadShell, section: "working" | "settled") => ReactNode;
@@ -104,7 +130,7 @@ export function AutonomousShelf({
               className={moreClassName}
             >
               <ChevronDownIcon aria-hidden className="size-4 shrink-0" />
-              {gt`Show ${{ n: more }} finished`}
+              {shelf.loading ? gt`Loading` : gt`Show ${{ n: more }} finished`}
             </button>
           </li>
         )}

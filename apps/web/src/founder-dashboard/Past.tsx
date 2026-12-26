@@ -9,6 +9,7 @@ import {
   UserCheckIcon,
   BotIcon,
   TargetIcon,
+  TimerIcon,
 } from "lucide-react";
 import { Fragment, useState } from "react";
 import { Badge } from "~/components/ui/badge";
@@ -38,11 +39,15 @@ import {
 } from "./shared";
 
 type Entry = PastEntry<Workspace, Thread>;
-type Filter = "all" | "you" | "result" | "out";
+type Filter = "all" | "you" | "result" | "out" | "without";
 
 const DAYS_PER_PAGE = 7;
 /** Yes, unchanged, this many times in a row: worth asking whether agents can do it alone. */
 const DELEGATE_AFTER = 3;
+
+/** What the agents say went out, or was released, without his answer. Only what a record proves. */
+const withoutHim = ({ kind, row }: Entry) =>
+  kind === "released" || row?.autonomous === true || row?.mode === "autonomous";
 
 /** The pictures and text he judged, only while the files still hold those exact versions. */
 function DecidedPreview({ entry }: { entry: MergedDecisionEntry<Workspace> }) {
@@ -185,15 +190,17 @@ function EntryRow({ entry, showCompany }: { entry: Entry; showCompany: boolean }
   const [Icon, tint] =
     entry.kind === "decided"
       ? [UserCheckIcon, "text-foreground"]
-      : entry.kind === "out"
-        ? [SendIcon, "text-info"]
-        : entry.kind === "said"
-          ? [MessageSquareIcon, "text-foreground"]
-          : entry.kind === "checked"
-            ? [TargetIcon, checked?.result === "worse" ? "text-warning" : "text-success"]
-            : entry.kind === "result"
-              ? [CheckIcon, "text-success"]
-              : [BotIcon, "text-muted-foreground"];
+      : entry.kind === "released"
+        ? [TimerIcon, "text-warning"]
+        : entry.kind === "out"
+          ? [SendIcon, "text-info"]
+          : entry.kind === "said"
+            ? [MessageSquareIcon, "text-foreground"]
+            : entry.kind === "checked"
+              ? [TargetIcon, checked?.result === "worse" ? "text-warning" : "text-success"]
+              : entry.kind === "result"
+                ? [CheckIcon, "text-success"]
+                : [BotIcon, "text-muted-foreground"];
   const outcome =
     entry.outcome === "unchanged"
       ? gt`You said yes`
@@ -207,11 +214,13 @@ function EntryRow({ entry, showCompany }: { entry: Entry; showCompany: boolean }
               ? entry.mail
                 ? gt`Email sent`
                 : gt`Published`
-              : entry.kind === "said"
-                ? gt`You commented`
-                : checked
-                  ? resultLabel(checked.result)
-                  : null;
+              : entry.kind === "released"
+                ? gt`Released by the timer, you had not answered`
+                : entry.kind === "said"
+                  ? gt`You commented`
+                  : checked
+                    ? resultLabel(checked.result)
+                    : null;
   return (
     <li data-company={entry.groupKey} data-about={entry.title}>
       <div className="flex items-start gap-3">
@@ -341,6 +350,7 @@ export function Past({
     ((filter === "all" && !entry.counted) ||
       (filter === "you" && (entry.kind === "decided" || entry.kind === "said")) ||
       (filter === "result" && entry.kind === "checked") ||
+      (filter === "without" && withoutHim(entry)) ||
       filter === entry.kind) &&
     (!query ||
       `${entry.title} ${entry.note ?? ""} ${entry.companyName}`.toLowerCase().includes(query));
@@ -368,6 +378,9 @@ export function Past({
     ["you", gt`From you`],
     ["result", gt`Results`],
     ["out", gt`Went out`],
+    ...(days.some((day) => day.entries.some(withoutHim))
+      ? [["without", gt`Without you`] as const]
+      : []),
   ];
   const logs = plans.filter((plan) => plan.decisionLog.length > 0);
 

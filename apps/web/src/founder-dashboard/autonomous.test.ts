@@ -2,7 +2,8 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/model
 import { describe, expect, it } from "vite-plus/test";
 import { isAutonomous, splitAutonomous } from "./autonomous";
 
-const opens = { openedAt: 1, score: 1, picks: [] };
+const openedAt = (at: string) => ({ openedAt: Date.parse(at), score: 1, picks: [] });
+const opens = openedAt("2026-12-26T09:00:00Z");
 
 type Given = { by?: "user" | "agent" } & {
   [K in keyof EnvironmentThreadShell]?: EnvironmentThreadShell[K] | undefined;
@@ -28,6 +29,14 @@ describe("the agents' own threads", () => {
   it.each<[string, Given, boolean]>([
     ["he started it", { by: "user" }, false],
     ["agents run it and he never wrote", {}, true],
+    [
+      "he had looked at it days before he answered it from the board",
+      {
+        opens: openedAt("2026-12-23T09:00:00Z"),
+        latestUserAuthoredMessageAt: "2026-12-26T10:00:00Z",
+      },
+      true,
+    ],
     ["he only looked at it", { opens }, true],
     [
       "he opened it and wrote",

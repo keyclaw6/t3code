@@ -154,6 +154,8 @@ export interface ParsedDecision {
   /** What happened earlier with whom this goes to, by piece. A question without pieces is "main". */
   readonly before: Readonly<Record<string, Before>>;
   readonly turnedOut: TurnedOut | null;
+  /** Released by its timer, because he had not answered. Not proof that anything went out. */
+  readonly autoApproved?: { readonly at: string } | undefined;
   readonly priority: number | null;
   readonly artifact: DecisionArtifact | null;
   readonly reviews: readonly DecisionReview[];
@@ -405,6 +407,7 @@ const JsonDecisionMetaSchema = Schema.Struct({
       text: nonEmpty,
     }),
   ),
+  autoApproved: Schema.optional(Schema.Struct({ at: nonEmpty })),
   priority: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
   artifact: Schema.optional(JsonArtifactSchema),
   reviews: Schema.optional(Schema.Array(JsonReviewSchema)),
@@ -1088,6 +1091,7 @@ function parseV2Decision(
     before,
     expected: meta.expected ? { what: meta.expected.what, by: meta.expected.by ?? null } : null,
     turnedOut: meta.turnedOut ?? null,
+    autoApproved: meta.autoApproved,
     priority: meta.priority ?? null,
     artifact: meta.artifact ?? null,
     reviews: validReviews,

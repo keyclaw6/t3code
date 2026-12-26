@@ -8,12 +8,14 @@ type Origin = Pick<
 
 /** His message to a settled thread reopens it, and the two are stamped moments apart. */
 const REOPEN_SLACK_MS = 60_000;
+/** He writes in a thread he has open, though he may have opened it hours before. */
+const OPEN_SLACK_MS = 12 * 60 * 60_000;
 
 /**
  * A thread the agents run between themselves, which he need not follow. His are the ones he started,
  * the ones he pinned (agents pin a session he asked for), and the ones he opened and wrote in. An
- * answer sent from the board is no such visit. When agents reopen a conversation he was done with,
- * it is theirs again until he writes.
+ * answer sent from the board opens nothing. When agents reopen a conversation he was done with, it
+ * is theirs again until he writes.
  */
 export function isAutonomous(thread: Origin): boolean {
   if (thread.source.createdBy === "user" || thread.pinnedAt != null) return false;
@@ -21,9 +23,10 @@ export function isAutonomous(thread: Origin): boolean {
   // An older server leaves this out. Better to show such a thread than to hide it.
   if (wroteAt === undefined) return false;
   if (wroteAt === null || !thread.opens) return true;
+  const wrote = Date.parse(wroteAt);
   return (
-    thread.unsettledAt != null &&
-    Date.parse(thread.unsettledAt) - Date.parse(wroteAt) > REOPEN_SLACK_MS
+    thread.opens.openedAt < wrote - OPEN_SLACK_MS ||
+    (thread.unsettledAt != null && Date.parse(thread.unsettledAt) - wrote > REOPEN_SLACK_MS)
   );
 }
 

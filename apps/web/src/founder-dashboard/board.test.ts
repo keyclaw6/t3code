@@ -826,6 +826,22 @@ describe("whose turn it is, and what happened", () => {
     ]);
   });
 
+  it("says when the timer released something he had not answered", () => {
+    const home = space([]);
+    const [day] = buildPast<Space>({
+      spaces: [home],
+      decisions: [
+        decision(home, "first-posts", {
+          status: "approved",
+          autoApproved: { version: 2, at: "2027-01-01T18:17:00Z", by: "lead", lane: "social" },
+        }),
+      ],
+      outbound: [],
+      said: [],
+    });
+    expect(day?.entries.map(({ kind, outcome }) => [kind, outcome])).toEqual([["released", null]]);
+  });
+
   it("brings a decision back on the day its result was looked at", () => {
     const home = space([]);
     const expected = { what: "50 visitors", by: "2026-12-21" };
