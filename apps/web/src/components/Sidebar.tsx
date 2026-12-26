@@ -272,7 +272,7 @@ import { isSidebarUtilityPage } from "./sidebar/mainAppLocation";
 import { onNavigationBlocked } from "../lib/navigationBlockers";
 import { restoreFocusOnThreadReenter } from "../lib/terminalFocus";
 import { SidebarThreadHeader } from "./sidebar/SidebarThreadHeader";
-import { splitAutonomous } from "../founder-dashboard/autonomous";
+import { isAutonomous, splitAutonomous } from "../founder-dashboard/autonomous";
 import {
   AutonomousShelf,
   autonomousShelfView,
@@ -646,13 +646,13 @@ function useSidebarThreads(input: {
     unloadedSettledCount: olderSettledCount,
   });
   // Both shelves fill from the same older pages, so either one that is short asks for the next.
-  const wantsOlderSettled =
-    (settledShelfExpanded && shelves.listedSettledThreads.length < settledVisibleCount) ||
-    autonomousShelf.short;
-  const olderSettledFailed = useOlderSettledShelfGrowth(
-    { ...olderSettledShelf, visibleCount: wantsOlderSettled ? 1 : 0 },
-    EMPTY_THREADS,
-  );
+  const settledShort =
+    settledShelfExpanded && shelves.listedSettledThreads.length < settledVisibleCount;
+  const olderSettledFailed =
+    useOlderSettledShelfGrowth(
+      { ...olderSettledShelf, visibleCount: settledShort || autonomousShelf.short ? 1 : 0 },
+      EMPTY_THREADS,
+    ) && settledShort;
   const {
     settledCount,
     hiddenSettledCount,
@@ -1922,8 +1922,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     const snoozedKeys = snoozedThreadKeysRef.current;
     const anchorKey = routeThreadKey === threadKey ? routeRowThreadKey : null;
     const currentIndex = orderedKeys.indexOf(anchorKey ?? threadKey);
+    // An autonomous thread is not in the order. Done with it, he goes back to his own list.
     const nextCardRefs =
-      currentIndex === -1
+      currentIndex === -1 && !(shell && isAutonomous(shell))
         ? []
         : [
             ...orderedKeys.slice(currentIndex + 1),

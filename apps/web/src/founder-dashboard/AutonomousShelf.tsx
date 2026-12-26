@@ -41,7 +41,12 @@ export function autonomousShelfView(input: {
   readonly isListed: (thread: EnvironmentThreadShell) => boolean;
   readonly isRoute: (thread: EnvironmentThreadShell) => boolean;
   /** Settled threads the servers still hold back, his and the agents' alike. */
-  readonly older: { readonly count: number; readonly loading: boolean; readonly retry: () => void };
+  readonly older: {
+    readonly count: number;
+    readonly loading: boolean;
+    readonly failed: boolean;
+    readonly retry: () => void;
+  };
 }) {
   const { state, older } = input;
   const listed = input.finished.filter(input.isListed);
@@ -61,6 +66,7 @@ export function autonomousShelfView(input: {
     /** Fewer finished runs than he asked for, so the next older page is needed. */
     short,
     loading: older.loading && short,
+    failed: older.failed && short,
     showMore: () => {
       if (older.loading) return;
       // Reads a page again that could not be read.
@@ -130,7 +136,11 @@ export function AutonomousShelf({
               className={moreClassName}
             >
               <ChevronDownIcon aria-hidden className="size-4 shrink-0" />
-              {shelf.loading ? gt`Loading` : gt`Show ${{ n: more }} finished`}
+              {shelf.loading
+                ? gt`Loading`
+                : shelf.failed
+                  ? gt`Could not load older threads. Retry`
+                  : gt`Show ${{ n: more }} finished`}
             </button>
           </li>
         )}

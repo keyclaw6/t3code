@@ -1,4 +1,5 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import { ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 import { isAutonomous, splitAutonomous } from "./autonomous";
 
@@ -16,6 +17,7 @@ function thread(id: string, given: Given) {
     latestUserAuthoredMessageAt: null,
     opens: null,
     pinnedAt: null,
+    settledOverride: null,
     unsettledAt: null,
     hasPendingApprovals: false,
     hasPendingUserInput: false,
@@ -67,6 +69,24 @@ describe("the agents' own threads", () => {
       },
       true,
     ],
+    [
+      "he un-settled it himself",
+      {
+        opens,
+        latestUserAuthoredMessageAt: "2026-12-26T10:00:00Z",
+        settledOverride: "active",
+        unsettledAt: "2026-12-26T11:00:00Z",
+      },
+      false,
+    ],
+    [
+      "he moved it to another machine",
+      {
+        id: ThreadId.make("thread:import:1"),
+        latestUserAuthoredMessageAt: "2026-12-26T10:00:00Z",
+      },
+      false,
+    ],
     ["the server is too old to say", { latestUserAuthoredMessageAt: undefined }, false],
   ])("%s", (_, given, expected) => {
     expect(isAutonomous(thread("t", given))).toBe(expected);
@@ -78,12 +98,17 @@ describe("the agents' own threads", () => {
         thread("his", { by: "user" }),
         thread("idle", {}),
         thread("asks", { hasPendingUserInput: true }),
+        thread("he-snoozed-it", {
+          snoozedAt: "2026-12-26T08:00:00Z",
+          snoozedUntil: "2026-12-26T10:00:00Z",
+        }),
       ],
       workingThreads: [thread("his-running", { by: "user" }), thread("running", {})],
       settledThreads: [thread("his-done", { by: "user" }), thread("done", {})],
+      snoozeNow: "2026-12-26T10:05:00Z",
     });
     const ids = (threads: readonly EnvironmentThreadShell[]) => threads.map(({ id }) => id);
-    expect(ids(split.activeThreads)).toEqual(["his"]);
+    expect(ids(split.activeThreads)).toEqual(["his", "he-snoozed-it"]);
     expect(ids(split.workingThreads)).toEqual(["his-running"]);
     expect(ids(split.settledThreads)).toEqual(["his-done"]);
     expect(ids(split.autonomousThreads)).toEqual(["asks", "running", "idle"]);

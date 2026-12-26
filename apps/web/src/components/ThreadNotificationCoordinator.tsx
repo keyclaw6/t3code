@@ -51,7 +51,7 @@ import {
   buildSidebarProjectSnapshots,
   resolveSidebarProjectScope,
 } from "../sidebarProjectGrouping";
-import { isAutonomous } from "../founder-dashboard/autonomous";
+import { isAutonomous, stoppedForHim } from "../founder-dashboard/autonomous";
 import { useUiStateStore } from "../uiStateStore";
 import { environmentProjects } from "../state/projects";
 import { primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
@@ -330,12 +330,13 @@ export function startThreadNotifications(
       let status = resolveThreadListStatus(thread);
       if (status === "ready" && thread.latestRun?.status === "failed") status = "failed";
       const needsAttention =
-        status === "input" ||
-        status === "action" ||
-        status === "request" ||
-        status === "approval" ||
-        status === "failed" ||
-        status === "limited";
+        (!isAutonomous(thread) || stoppedForHim(thread)) &&
+        (status === "input" ||
+          status === "action" ||
+          status === "request" ||
+          status === "approval" ||
+          status === "failed" ||
+          status === "limited");
       const requestId = needsAttention ? resolveBackgroundThreadRequest(thread).requestId : null;
       // Queued messages become the latest run while a request stays pending, so a request
       // with an id is keyed by that id alone and announces once.

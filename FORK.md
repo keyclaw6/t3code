@@ -104,9 +104,14 @@ list is only his. `autonomous.ts` has the rule, `AutonomousShelf.tsx` the drawin
   behind **Show 25 finished**, read from the same older pages as Settled. Settled lists only his own, and shows
   no number while servers hold back older threads, since they do not say whose those are.
 - The shortcuts for the next thread, and the numbered ones, stay among his own threads.
-- Their finished runs send no notification from this app. A question still does. The phone app is T3's own
-  and knows none of this.
-- One list item outside the sorted list, last by CSS order, so T3's drag code is untouched.
+- Their finished and failed runs send no notification from this app. A question still does. The phone app
+  is T3's own and knows none of this.
+- One he snoozes waits under Snoozed and comes back to his list when it wakes, until he has looked at it.
+- One list item outside the sorted list, last by CSS order, so T3's drag code is untouched. In the page it
+  stands before **Show more** under Settled, so the arrow keys reach that button last.
+- The servers send the 25 newest settled threads and pages of 25 after that, without saying whose they
+  are, so filling Settled with his own can read many pages. If that gets slow, the split belongs in
+  the server (upstream).
 
 ## The four pages
 
