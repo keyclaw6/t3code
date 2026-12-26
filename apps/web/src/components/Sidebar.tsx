@@ -272,6 +272,8 @@ import { isSidebarUtilityPage } from "./sidebar/mainAppLocation";
 import { onNavigationBlocked } from "../lib/navigationBlockers";
 import { restoreFocusOnThreadReenter } from "../lib/terminalFocus";
 import { SidebarThreadHeader } from "./sidebar/SidebarThreadHeader";
+import { splitAutonomous } from "../founder-dashboard/autonomous";
+import { AutonomousShelf, useAutonomousShelf } from "../founder-dashboard/AutonomousShelf";
 import { useFounderMenu } from "../founder-dashboard/FounderButton";
 import { SidebarProjectScopeMenu } from "./sidebar/SidebarProjectScopeMenu";
 import {
@@ -591,16 +593,23 @@ function useSidebarThreads(input: {
       ? settledTail.count
       : THREAD_LIST_SETTLED_INITIAL_COUNT;
 
-  const partition = partitionSidebarThreads({
-    threads,
-    scopedProjectKeys,
-    delegatedUnderParent,
-    serverConfigs,
-    connectedEnvironmentIds,
-    optimisticDrop,
-    workingShelfEnabled,
-    sortActiveBySend: folderGroups !== null,
-    clockKey: `${snoozeWakeClock}:${inboxReturnsVersion}`,
+  const partition = splitAutonomous(
+    partitionSidebarThreads({
+      threads,
+      scopedProjectKeys,
+      delegatedUnderParent,
+      serverConfigs,
+      connectedEnvironmentIds,
+      optimisticDrop,
+      workingShelfEnabled,
+      sortActiveBySend: folderGroups !== null,
+      clockKey: `${snoozeWakeClock}:${inboxReturnsVersion}`,
+    }),
+  );
+  const autonomousShelf = useAutonomousShelf({
+    open: partition.autonomousThreads,
+    finished: partition.finishedAutonomousThreads,
+    isRoute: (thread) => threadShellKey(thread) === routeRowThreadKey,
   });
 
   const { pinnedThreads, activeThreads, workingThreads, snoozedThreads, settledThreads } =
@@ -632,7 +641,6 @@ function useSidebarThreads(input: {
     shelves.listedSettledThreads,
   );
   const {
-    settledCount,
     hiddenSettledCount,
     renderedSettledThreads,
     visibleSnoozedThreads,
@@ -698,8 +706,10 @@ function useSidebarThreads(input: {
             ...snoozedThreads,
             ...settledThreads,
           ],
+    autonomousShelf,
     settledVisibleCount,
-    settledCount,
+    // The older ones a server has not sent yet are mostly the agents', so they are not counted as his.
+    settledCount: settledThreads.length,
     olderSettledShelf,
     olderSettledFailed,
     hiddenSettledCount,
@@ -729,8 +739,14 @@ function useSidebarThreads(input: {
     visibleSnoozedThreads,
     visibleWorkingThreads,
     orderedThreadKeys: orderedThreads.map(threadShellKey),
-    threadByKey: new Map(orderedThreads.map((thread) => [threadShellKey(thread), thread] as const)),
-    settledThreadKeys: new Set(settledThreads.map(threadShellKey)),
+    threadByKey: new Map(
+      [...orderedThreads, ...autonomousShelf.open, ...autonomousShelf.finished].map(
+        (thread) => [threadShellKey(thread), thread] as const,
+      ),
+    ),
+    settledThreadKeys: new Set(
+      [...settledThreads, ...partition.finishedAutonomousThreads].map(threadShellKey),
+    ),
     snoozedThreadKeys: new Set(snoozedThreads.map(threadShellKey)),
     sectionByThreadKey,
     pinnedKeys: pinnedThreads.map(threadShellKey),
@@ -1468,6 +1484,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     workingShelfEnabled,
     snoozeNow,
     searchableThreads,
+    autonomousShelf,
     settledVisibleCount,
     settledCount,
     olderSettledShelf,
@@ -2581,6 +2598,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       )
       .join("\n") ?? "",
     draftIds.join("\n"),
+    [...autonomousShelf.open, ...autonomousShelf.finished].map(threadShellKey).join("\n"),
   ].join("\0");
   const listMotionAnimate = dragState === null && sidebarListItems.length + draftIds.length > 0;
   // Cache on both fields so layout-key changes trigger the effect even when animate is unchanged.
@@ -2589,6 +2607,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     workingShelfExpanded,
     snoozedShelfExpanded,
     settledShelfExpanded,
+    autonomousShelf.expanded,
     showEmptyState,
   ].join(":");
   const previousShelfLayoutKeyRef = useRef(shelfLayoutKey);
@@ -4057,12 +4076,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       section: SidebarSection,
                       // The tree row of the project folder this row sits in.
                       folderRow?: string,
+                      autonomous = false,
                     ) => {
                       const threadKey = scopedThreadKey(
                         scopeThreadRef(thread.environmentId, thread.id),
                       );
                       const isCard =
-                        section === "active" || section === "pinned" || section === "working";
+                        !autonomous &&
+                        (section === "active" || section === "pinned" || section === "working");
                       const outline = outlines.get(threadKey);
                       const rowVariant = outline
                         ? "outline"
@@ -4079,6 +4100,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           sortableId={threadKey}
                           contextDrag={isContextDrag}
                           sortableDisabled={
+                            autonomous ||
                             renamingThreadKey === threadKey ||
                             !draggableThreadKeys.has(threadKey) ||
                             optimisticDrop !== null
@@ -4104,9 +4126,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           navigationParent={
                             outline?.id ??
                             folderRow ??
-                            (section === "working" || section === "snoozed" || section === "settled"
-                              ? `shelf:${section}`
-                              : undefined)
+                            (autonomous
+                              ? "shelf:autonomous"
+                              : section === "working" ||
+                                  section === "snoozed" ||
+                                  section === "settled"
+                                ? `shelf:${section}`
+                                : undefined)
                           }
                           variantAction={
                             section === "snoozed"
@@ -4457,6 +4483,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           break;
                       }
                     }
+                    items.push(
+                      <AutonomousShelf
+                        key="autonomous"
+                        shelf={autonomousShelf}
+                        dragging={from !== null}
+                        renderRow={(thread, section) =>
+                          renderThreadRow(thread, section, undefined, true)
+                        }
+                        moreClassName={REVEAL_ROW_CLASS_NAME}
+                      />,
+                    );
                     return items;
                   })()}
                   {settledShelfExpanded && hiddenSettledCount > 0 ? (

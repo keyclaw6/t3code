@@ -76,11 +76,33 @@ at introduction is 25 added and 4 deleted lines:
 | `apps/desktop/vite.config.ts`                           |           2 / 1 | Public Connect defaults for a local build            |
 | `apps/desktop/src/updates/DesktopUpdatePolicy.ts`       |           5 / 1 | Set the fork's update policy to off                  |
 
+The Autonomous shelf (26 December 2026) added four small hooks: `Sidebar.tsx` (split the list, draw the
+shelf), one condition in `sidebar/SidebarThreadRow.tsx`, one in `ThreadNotificationCoordinator.tsx`, and
+a `shell` override in `apps/web/test/fakeEnvironment.ts` for its test.
+
 `DesktopUpdates.getAutoUpdateDisabledReason` honors that policy before checking
 or installing stock releases. This also covers remote desktop-update requests.
 Do not rely on or change `update.lock`. This is a manual-update build, not a
 block on external package managers or on updates to unrelated servers. No
 server, RPC, provider, generated route, dependency, lockfile or service edits.
+
+## The Autonomous shelf
+
+The last line of the sidebar, `Autonomous`, holds the threads agents run between themselves, so his own
+list is only his. `autonomous.ts` has the rule, `AutonomousShelf.tsx` the drawing.
+
+- His are the threads he started, the ones he pinned, and the ones he opened and wrote in. An answer sent
+  from the board is no visit. When agents reopen a conversation he was done with, it is theirs again
+  until he writes. Everything else is autonomous, in every project: much of the companies' work runs in
+  repositories without the core, and in none.
+- No tag and nothing for agents to remember, except one thing the core tells them: pin a session he asked
+  for (`collaboration`), or it stands here until he writes in it.
+- Closed, it shows the number not finished, the thread he has open, and any thread that has stopped for
+  his answer, with **1 waiting for you** in the line. Open, it lists what is not finished; finished ones wait
+  behind **Show 25 finished**. Settled counts only his own.
+- Their finished runs send no notification from this app. A question still does. The phone app is T3's own
+  and knows none of this.
+- One list item outside the sorted list, last by CSS order, so T3's drag code is untouched.
 
 ## The four pages
 

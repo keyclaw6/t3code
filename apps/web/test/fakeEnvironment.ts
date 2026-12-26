@@ -233,6 +233,8 @@ function run(
 }
 
 export interface FakeThread {
+  /** Replaces fields of the thread's shell. */
+  readonly shell?: Partial<OrchestrationV2ThreadShell>;
   /** Makes this a side chat of that thread. */
   readonly sideChatOf?: ThreadId;
   /** Makes this a subagent the provider started under that thread, which takes no messages. */
@@ -333,6 +335,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     lastVisitedAt: AT,
     deletedAt: null,
     ...(thread.woke ? { snoozedAt: AT, snoozedUntil: WOKE_AT } : {}),
+    ...thread.shell,
   };
 }
 
